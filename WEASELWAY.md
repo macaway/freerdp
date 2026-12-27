@@ -178,6 +178,13 @@ WSL VM, or without the Direct3D 11 presenter's zero-copy path
 (`-sdl-zero-copy`), the client never sends `VAIL_CAPS`, and everything goes
 through gfxredir as before.
 
+With wulkan (`weaselway.wulkan.enable`) the compositor's buffers are textures
+of another Windows process. `VAIL_CAPS` has the flag `WWDISPLAY_VAIL_HOST`,
+and weaselwayd sends `HOST_PRESENT` instead of `VAIL_PRESENT`, with the
+number of the texture, its size, the changed rectangle and the colour tag.
+The client opens the texture as `Local\wulkan-<number>` and acks as above.
+There are no targets or tokens then.
+
 ## HDR
 
 The client tells weaselwayd whether Windows has HDR on for the monitor each
