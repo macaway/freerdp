@@ -257,6 +257,10 @@ class SdlContext
 	                UINT32 luidLow, INT32 luidHigh);
 	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect,
 	                 UINT32 colorspace, UINT32 eotf);
+	/* HOST_PRESENT: vailPresent() of a width x height texture of
+	 * wulkan-host.exe, which the window's presenter opens by its name. */
+	void hostPresent(UINT16 monitor, UINT64 presentId, UINT32 id, int width, int height,
+	                 const SDL_Rect& rect, UINT32 colorspace, UINT32 eotf);
 
 	/* /sdl-draw-cursor (WEASELWAY.md): the presenters draw the guest's cursor
 	 * where Weaselway::Display's CURSOR_POSITION puts it, instead of Windows
@@ -492,13 +496,15 @@ class SdlContext
 		UINT32 vailEotf = 0;
 	};
 
-	/* A VAIL texture's NT handle, kept open while the guest may use it. */
+	/* A VAIL texture's NT handle, kept open while the guest may use it. None
+	 * for a texture of wulkan-host.exe (hostTexture(), the bufferId then). */
 	struct VailBuffer
 	{
 		void* handle = nullptr;
 		UINT16 monitor = 0;
 		int width = 0;
 		int height = 0;
+		UINT64 lastPresentId = 0; /* wulkan-host.exe's only */
 	};
 
 	std::map<UINT64, GfxRedirBuffer> _gfxRedirBuffers;

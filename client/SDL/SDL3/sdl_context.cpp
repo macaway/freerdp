@@ -1231,7 +1231,8 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 		if (t->second.vail)
 		{
 			auto v = _vailBuffers.find(t->second.vailBufferId);
-			if ((v != _vailBuffers.end()) && v->second.handle)
+			if ((v != _vailBuffers.end()) &&
+			    (v->second.handle || SdlWindow::isHostTexture(v->first)))
 			{
 				target = &t->second;
 				vail = &v->second;
@@ -3043,11 +3044,20 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 		static_cast<SdlContext*>(context->custom)
 		    ->vailPresent(monitor, presentId, bufferId, { x, y, width, height }, colorspace, eotf);
 	};
+	ww->HostPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
+	                     UINT32 id, UINT32 textureWidth, UINT32 textureHeight, INT32 x, INT32 y,
+	                     INT32 width, INT32 height, UINT32 colorspace, UINT32 eotf)
+	{
+		static_cast<SdlContext*>(context->custom)
+		    ->hostPresent(monitor, presentId, id, static_cast<int>(textureWidth),
+		                  static_cast<int>(textureHeight), { x, y, width, height }, colorspace,
+		                  eotf);
+	};
 	{
 		std::unique_lock lock(_critical);
 		_vail = ww;
 	}
-	if (ww->SetVail(ww, WWDISPLAY_VAIL_ACTIVE) != CHANNEL_RC_OK)
+	if (ww->SetVail(ww, WWDISPLAY_VAIL_ACTIVE | WWDISPLAY_VAIL_HOST) != CHANNEL_RC_OK)
 		WLog_Print(getWLog(), WLOG_WARN, "vail: cannot tell the server");
 #endif
 }
@@ -3326,6 +3336,35 @@ void SdlContext::vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId,
 	lock.unlock();
 
 	(void)pushUpdate({ clipped });
+}
+
+void SdlContext::hostPresent(UINT16 monitor, UINT64 presentId, UINT32 id, int width, int height,
+                             const SDL_Rect& rect, UINT32 colorspace, UINT32 eotf)
+{
+	/* A compositor flips between a handful, and nobody says when it frees one:
+	 * drop those of another size, and those not shown for this many frames. */
+	constexpr UINT64 keepPresents = 32;
+	const auto bufferId = SdlWindow::hostTexture(id);
+	{
+		std::unique_lock lock(_critical);
+		if (!_vail)
+			return;
+		for (auto it = _vailBuffers.begin(); it != _vailBuffers.end();)
+		{
+			const auto& buffer = it->second;
+			if ((buffer.monitor != monitor) || !SdlWindow::isHostTexture(it->first) ||
+			    ((buffer.width == width) && (buffer.height == height) &&
+			     (buffer.lastPresentId + keepPresents >= presentId)))
+			{
+				++it;
+				continue;
+			}
+			_vailRetired.emplace_back(monitor, it->first);
+			it = _vailBuffers.erase(it);
+		}
+		_vailBuffers[bufferId] = { nullptr, monitor, width, height, presentId };
+	}
+	vailPresent(monitor, presentId, bufferId, rect, colorspace, eotf);
 }
 
 void SdlContext::vailDropTarget(GfxRedirTarget& target, UINT32 status)

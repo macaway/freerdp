@@ -18,6 +18,7 @@
  */
 
 #include "sdl_d3d11_presenter.hpp"
+#include "sdl_window.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #define COBJMACROS
@@ -462,6 +464,10 @@ struct SdlD3D11Presenter::Impl
 	                    const std::vector<SDL_Rect>& rects, ID3D12Fence* waitFence,
 	                    UINT64 waitValue);
 	HANDLE createShared(Shared& entry, UINT w, UINT h, DXGI_FORMAT format, LUID luid);
+	/* Open texture id of wulkan-host.exe, on whichever adapter it is. */
+	bool openHost(Shared& entry, Uint32 id);
+	/* The view to draw a texture on our adapter from. */
+	bool openView(Shared& entry, HANDLE handle);
 	/* Back to drawing frame, with the shown texture's pixels if keep. */
 	void unshow(bool keep);
 	void listRemotes();
@@ -694,20 +700,53 @@ HANDLE SdlD3D11Presenter::Impl::createShared(Shared& entry, UINT w, UINT h, DXGI
 	                                      &handle),
 	           "CreateSharedHandle (VAIL)"))
 		return nullptr;
-	if (entry.remote)
-		return handle;
-
-	ComPtr<ID3D11Device1> device1;
-	if (failed(device->QueryInterface(IID_PPV_ARGS(device1.put())), "ID3D11Device1") ||
-	    failed(device1->OpenSharedResource1(handle, IID_PPV_ARGS(entry.texture.put())),
-	           "OpenSharedResource1 (VAIL)") ||
-	    failed(device->CreateShaderResourceView(entry.texture.get(), nullptr, entry.view.put()),
-	           "CreateShaderResourceView (VAIL)"))
+	if (!entry.remote && !openView(entry, handle))
 	{
 		CloseHandle(handle);
 		return nullptr;
 	}
 	return handle;
+}
+
+bool SdlD3D11Presenter::Impl::openView(Shared& entry, HANDLE handle)
+{
+	ComPtr<ID3D11Device1> device1;
+	return !failed(device->QueryInterface(IID_PPV_ARGS(device1.put())), "ID3D11Device1") &&
+	       !failed(device1->OpenSharedResource1(handle, IID_PPV_ARGS(entry.texture.put())),
+	               "OpenSharedResource1 (VAIL)") &&
+	       !failed(device->CreateShaderResourceView(entry.texture.get(), nullptr,
+	                                                entry.view.put()),
+	               "CreateShaderResourceView (VAIL)");
+}
+
+bool SdlD3D11Presenter::Impl::openHost(Shared& entry, Uint32 id)
+{
+	const auto name = L"Local\\wulkan-" + std::to_wstring(id);
+	HANDLE handle = nullptr;
+	if (failed(d12->OpenSharedHandleByName(name.c_str(), GENERIC_ALL, &handle),
+	           "OpenSharedHandleByName (wulkan)"))
+		return false;
+
+	auto hr = d12->OpenSharedHandle(handle, IID_PPV_ARGS(entry.resource.put()));
+	bool opened = SUCCEEDED(hr) && openView(entry, handle);
+	if (FAILED(hr))
+	{
+		if (!remotesListed)
+			listRemotes();
+		for (auto& remote : remotes)
+		{
+			hr = remote->device->OpenSharedHandle(handle, IID_PPV_ARGS(entry.resource.put()));
+			if (FAILED(hr))
+				continue;
+			entry.remote = remote.get();
+			opened = true;
+			break;
+		}
+		if (!opened)
+			(void)failed(hr, "OpenSharedHandle (wulkan)");
+	}
+	CloseHandle(handle);
+	return opened;
 }
 
 void SdlD3D11Presenter::Impl::unshow(bool keep)
@@ -1528,10 +1567,21 @@ bool SdlD3D11Presenter::uploadShared(Uint64 id, const std::vector<SDL_Rect>& rec
 	if (!_impl->zeroCopy)
 		return false;
 
-	/* Gone with a lost device. */
-	const auto it = _impl->shared.find(id);
+	/* Gone with a lost device; one of wulkan-host.exe is opened when first
+	 * drawn. */
+	auto it = _impl->shared.find(id);
 	if (it == _impl->shared.end())
-		return false;
+	{
+		if (!SdlWindow::isHostTexture(id))
+			return false;
+		it = _impl->shared.try_emplace(id).first;
+		if (!_impl->openHost(it->second, static_cast<Uint32>(id)))
+		{
+			_impl->shared.erase(it);
+			_impl->checkLost();
+			return false;
+		}
+	}
 	auto& entry = it->second;
 	const auto desc = entry.resource->GetDesc();
 	const auto format = sharedFormat(desc.Format);

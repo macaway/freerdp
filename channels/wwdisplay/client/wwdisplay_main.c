@@ -183,6 +183,26 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 		return CHANNEL_RC_OK;
 	}
 
+	if (type == WWDISPLAY_PDU_HOST_PRESENT)
+	{
+		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 44))
+			return ERROR_INVALID_DATA;
+		const UINT64 presentId = Stream_Get_UINT64(data);
+		const UINT32 id = Stream_Get_UINT32(data);
+		const UINT32 textureWidth = Stream_Get_UINT32(data);
+		const UINT32 textureHeight = Stream_Get_UINT32(data);
+		const INT32 x = Stream_Get_INT32(data);
+		const INT32 y = Stream_Get_INT32(data);
+		const INT32 width = Stream_Get_INT32(data);
+		const INT32 height = Stream_Get_INT32(data);
+		const UINT32 colorspace = Stream_Get_UINT32(data);
+		const UINT32 eotf = Stream_Get_UINT32(data);
+		if (ww->context->HostPresent)
+			ww->context->HostPresent(ww->context, monitor, presentId, id, textureWidth,
+			                         textureHeight, x, y, width, height, colorspace, eotf);
+		return CHANNEL_RC_OK;
+	}
+
 	if (type == WWDISPLAY_PDU_CURSOR_POSITION)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 12))

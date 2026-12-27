@@ -100,6 +100,17 @@ class SdlWindow
 	/* True while a zero copy still reads the gfxredir buffer it was given:
 	 * no acks until then. copyHandle() is a Win32 HANDLE set when it is done. */
 	[[nodiscard]] bool copyPending() const;
+	/* The id of texture @id of wulkan-host.exe for drawShared(), apart from
+	 * those made by createShared(). */
+	static constexpr Uint64 hostTexture(Uint32 id)
+	{
+		return (Uint64{ 1 } << 63) | id;
+	}
+	static constexpr bool isHostTexture(Uint64 id)
+	{
+		return (id >> 63) != 0;
+	}
+
 	/* With the presenter only: make a VAIL texture, draw it, let it go (see
 	 * SdlD3D11Presenter::createShared()). */
 	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,

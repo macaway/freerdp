@@ -83,6 +83,12 @@ extern "C"
 	                                       INT32 width, INT32 height, UINT32 colorspace,
 	                                       UINT32 eotf);
 
+	/* Set by the client: WWDISPLAY_PDU_HOST_PRESENT, on the channel's thread. */
+	typedef void (*pcWwDisplayHostPresent)(WwDisplayClientContext* context, UINT16 monitor,
+	                                       UINT64 presentId, UINT32 id, UINT32 textureWidth,
+	                                       UINT32 textureHeight, INT32 x, INT32 y, INT32 width,
+	                                       INT32 height, UINT32 colorspace, UINT32 eotf);
+
 	struct s_wwdisplay_client_context
 	{
 		void* handle;
@@ -101,6 +107,7 @@ extern "C"
 		pcWwDisplayCursorCaps CursorCaps;
 		pcWwDisplayCursorPosition CursorPosition;
 		pcWwDisplaySetHdrInfo SetHdrInfo;
+		pcWwDisplayHostPresent HostPresent;
 	};
 
 #ifdef __cplusplus

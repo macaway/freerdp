@@ -84,6 +84,13 @@
  * the server may draw into it. A status other than 0: it could not, and the
  * server goes back to gfxredir.
  *
+ * WWDISPLAY_PDU_HOST_PRESENT, from the server: UINT64 presentId, UINT32 id,
+ * UINT32 width, UINT32 height, INT32 x, y, width, height, UINT32 colorspace,
+ * UINT32 eotf. Like VAIL_PRESENT, but for a texture of wulkan-host.exe of that
+ * width and height, which the compositor drew into. The client opens it by its
+ * name, "Local\wulkan-<id>". An id is never used again while the channel is
+ * open. Only for a client with the VAIL_CAPS flag WWDISPLAY_VAIL_HOST.
+ *
  * The client can draw the guest's cursor itself (/sdl-draw-cursor), where the
  * compositor's cursor plane is, instead of handing the image to Windows.
  *
@@ -119,11 +126,13 @@
 #define WWDISPLAY_PDU_CURSOR_CAPS 10
 #define WWDISPLAY_PDU_CURSOR_POSITION 11
 #define WWDISPLAY_PDU_HDR_INFO 12
+#define WWDISPLAY_PDU_HOST_PRESENT 13
 
 #define WWDISPLAY_INHIBIT_SYSTEM 0x1
 #define WWDISPLAY_INHIBIT_DISPLAY 0x2
 
 #define WWDISPLAY_VAIL_ACTIVE 0x1
+#define WWDISPLAY_VAIL_HOST 0x2 /* takes HOST_PRESENT */
 
 #define WWDISPLAY_CURSOR_DRAWN 0x1         /* CURSOR_CAPS */
 #define WWDISPLAY_CURSOR_FRAME_FOLLOWS 0x1 /* CURSOR_POSITION */
