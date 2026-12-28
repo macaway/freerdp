@@ -510,6 +510,11 @@ class SdlContext
 		UINT64 lastPresentId = 0; /* wulkan-host.exe's only */
 	};
 
+	/* Note a present of any kind for its window's next upload. With _critical
+	 * held; the caller sets which buffer it is. */
+	GfxRedirTarget& queuePresent(UINT64 windowId, UINT64 presentId, const SDL_Rect& rect,
+	                             bool vail);
+
 	std::map<UINT64, GfxRedirBuffer> _gfxRedirBuffers;
 	std::map<UINT64, GfxRedirTarget> _gfxRedirTargets; /* by windowId */
 

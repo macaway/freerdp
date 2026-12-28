@@ -2813,6 +2813,24 @@ static SDL_PixelFormat gfxRedirPixelFormat(UINT32 format)
 	}
 }
 
+SdlContext::GfxRedirTarget& SdlContext::queuePresent(UINT64 windowId, UINT64 presentId,
+                                                     const SDL_Rect& rect, bool vail)
+{
+	auto& target = _gfxRedirTargets[windowId];
+	target.vail = vail;
+	target.dirty.push_back(rect);
+
+	const auto queuedAtNS = SDL_GetTicksNS();
+	target.pending.push_back({ windowId, presentId, GetTickCount64(), queuedAtNS, vail });
+	/* shortcut: capped, as a target no window draws never hands them over;
+	 * frames past the cap between two uploads go uncounted. */
+	if (SdlWindow::showStats() && (target.arrivalsNS.size() < 1024))
+		target.arrivalsNS.push_back(
+		    (target.lastQueuedAtNS != 0) ? queuedAtNS - target.lastQueuedAtNS : 0);
+	target.lastQueuedAtNS = queuedAtNS;
+	return target;
+}
+
 bool SdlContext::gfxRedirQueuePresent(GfxRedirClientContext* redir,
                                       const GFXREDIR_PRESENT_BUFFER_PDU* present)
 {
@@ -2910,21 +2928,9 @@ bool SdlContext::gfxRedirQueuePresent(GfxRedirClientContext* redir,
 
 	/* Draw from the newest present; the older ones in the queue are still owed
 	 * an ack, but their pixels are superseded by this frame. */
-	auto& target = _gfxRedirTargets[present->windowId];
+	auto& target = queuePresent(present->windowId, present->presentId, rect, false);
 	target.bufferId = present->bufferId;
-	target.vail = false;
-	target.dirty.push_back(rect);
-
 	_gfxRedir = redir;
-	const auto queuedAtNS = SDL_GetTicksNS();
-	target.pending.push_back(
-	    { present->windowId, present->presentId, GetTickCount64(), queuedAtNS });
-	/* shortcut: capped, as a target no window draws never hands them over;
-	 * frames past the cap between two uploads go uncounted. */
-	if (SdlWindow::showStats() && (target.arrivalsNS.size() < 1024))
-		target.arrivalsNS.push_back(
-		    (target.lastQueuedAtNS != 0) ? queuedAtNS - target.lastQueuedAtNS : 0);
-	target.lastQueuedAtNS = queuedAtNS;
 	_gfxRedirQueueCount++;
 
 	const auto queueCount = _gfxRedirQueueCount;
@@ -3346,19 +3352,10 @@ void SdlContext::vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId,
 		return;
 	}
 
-	auto& target = _gfxRedirTargets[monitor];
-	target.vail = true;
+	auto& target = queuePresent(monitor, presentId, clipped, true);
 	target.vailBufferId = bufferId;
 	target.vailColorspace = colorspace;
 	target.vailEotf = eotf;
-	target.dirty.push_back(clipped);
-	const auto queuedAtNS = SDL_GetTicksNS();
-	target.pending.push_back({ monitor, presentId, GetTickCount64(), queuedAtNS, true });
-	/* shortcut: capped like gfxredir's. */
-	if (SdlWindow::showStats() && (target.arrivalsNS.size() < 1024))
-		target.arrivalsNS.push_back(
-		    (target.lastQueuedAtNS != 0) ? queuedAtNS - target.lastQueuedAtNS : 0);
-	target.lastQueuedAtNS = queuedAtNS;
 	lock.unlock();
 
 	(void)pushUpdate({ clipped });
