@@ -197,13 +197,12 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
       _periodSentSeq(other._periodSentSeq), _window(other._window),
       _videoOverlays(std::move(other._videoOverlays)), _renderer(other._renderer),
       _renderTarget(other._renderTarget), _gdiTexture(other._gdiTexture),
-      _overlayPainter(std::move(other._overlayPainter)),
-      _gdiTextureW(other._gdiTextureW), _gdiTextureH(other._gdiTextureH),
-      _initialW(other._initialW), _initialH(other._initialH), _displayID(other._displayID),
-      _layoutPosition(other._layoutPosition), _offset_x(other._offset_x),
-      _offset_y(other._offset_y), _monitor(other._monitor),
+      _overlayPainter(std::move(other._overlayPainter)), _gdiTextureW(other._gdiTextureW),
+      _gdiTextureH(other._gdiTextureH), _initialW(other._initialW), _initialH(other._initialH),
+      _displayID(other._displayID), _layoutPosition(other._layoutPosition),
+      _offset_x(other._offset_x), _offset_y(other._offset_y), _monitor(other._monitor),
       _monitorIndex(other._monitorIndex.load()), _sdrWhite(other._sdrWhite.load()),
-      _notificationText(std::move(other._notificationText)),
+      _toneMap(other._toneMap.load()), _notificationText(std::move(other._notificationText)),
       _notificationColor(other._notificationColor), _notification(std::move(other._notification)),
       _notificationChanged(other._notificationChanged),
       _notificationBottom(other._notificationBottom), _cursor(std::move(other._cursor))
@@ -997,6 +996,7 @@ static bool s_presenter = true;
 static bool s_presenter = false;
 #endif
 static bool s_zeroCopy = true;
+static SdlWindow::HdrMode s_hdrMode = SdlWindow::HdrMode::automatic;
 static FILE* s_statsLog = nullptr; /* never closed, lives as long as the process */
 
 /* Graph and legend colours per stage, 0xRRGGBB, and for what became of a
@@ -1031,6 +1031,16 @@ void SdlWindow::setPresenter(bool enable)
 bool SdlWindow::presenterEnabled()
 {
 	return s_presenter;
+}
+
+void SdlWindow::setHdrMode(HdrMode mode)
+{
+	s_hdrMode = mode;
+}
+
+SdlWindow::HdrMode SdlWindow::hdrMode()
+{
+	return s_hdrMode;
 }
 
 void SdlWindow::setZeroCopy(bool enable)
@@ -1121,6 +1131,7 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 	applyOverlay();
 	_presenter->setDamage(damage);
 	_presenter->setSdrWhite(_sdrWhite);
+	_presenter->setToneMap(_toneMap);
 	if (!_presenter->draw())
 		return;
 	const auto presentStart = SDL_GetTicksNS();
@@ -1282,6 +1293,11 @@ void SdlWindow::cursorPresent([[maybe_unused]] Uint64 nowNs, [[maybe_unused]] Ui
 void SdlWindow::setSdrWhite(float nits)
 {
 	_sdrWhite = nits;
+}
+
+bool SdlWindow::setToneMap(bool enable)
+{
+	return _toneMap.exchange(enable) != enable;
 }
 
 bool SdlWindow::takeRedrawRequest()

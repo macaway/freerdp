@@ -198,6 +198,11 @@ sends no message for a brightness change, so the client queries once a
 second, at once after `WM_DISPLAYCHANGE`, and 300 ms after the last window
 move. A window without the Direct3D 11 presenter reports HDR off.
 
+`/hdr` changes this. With `always`, the client reports a made-up HDR monitor
+while Windows has HDR off, and tone maps PQ frames to sRGB in a pixel shader
+(AgX). `tonemap` does so even while Windows has HDR on, and `off` always
+reports HDR off. The default is `auto`.
+
 Each frame comes with a colour tag: the colorspace and transfer curve at the
 end of `VAIL_PRESENT`, or the gfxredir buffer format, where `0x57570001` and
 `0x57570002` are weaselway's 10-bit formats (`R10G10B10A2` with PQ or gamma

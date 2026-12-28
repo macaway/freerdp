@@ -92,6 +92,17 @@ class SdlWindow
 	 * Direct3D 12. Off, or where that is not possible, the CPU copies them
 	 * into a staging texture. Process wide, set before any window exists. */
 	static void setZeroCopy(bool enable);
+	/* /hdr: when to offer HDR to the server, and when to tone map its frames.
+	 * Process wide, set before any window exists. */
+	enum class HdrMode
+	{
+		automatic, /* offered while the monitor has HDR on */
+		always,    /* always offered, tone mapped while the monitor has HDR off */
+		toneMap,   /* always offered, always tone mapped */
+		off,       /* never offered */
+	};
+	static void setHdrMode(HdrMode mode);
+	[[nodiscard]] static HdrMode hdrMode();
 	[[nodiscard]] static bool zeroCopyEnabled();
 	[[nodiscard]] bool hasPresenter() const;
 
@@ -133,6 +144,9 @@ class SdlWindow
 	/* From any thread: the SDR white level in nits of the monitor the window
 	 * is on, for the presenter's overlays in HDR. */
 	void setSdrWhite(float nits);
+	/* From any thread: see SdlD3D11Presenter::setToneMap(). True if it changed,
+	 * the window then needs a redraw. */
+	[[nodiscard]] bool setToneMap(bool enable);
 
 	/* /sdl-draw-cursor, from any thread: the guest's cursor image (BGRA32 with
 	 * premultiplied alpha, nullptr for none) and its hotspot; where the hotspot
@@ -452,6 +466,7 @@ class SdlWindow
 	rdpMonitor _monitor{};
 	std::atomic<UINT16> _monitorIndex = 0; /* read by the render thread */
 	std::atomic<float> _sdrWhite = 80.0f;  /* see setSdrWhite() */
+	std::atomic<bool> _toneMap = false;    /* see setToneMap() */
 
 	std::string _notificationText; /* SDL thread */
 	Uint32 _notificationColor = notificationColor; /* SDL thread */

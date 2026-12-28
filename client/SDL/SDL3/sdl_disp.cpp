@@ -426,10 +426,25 @@ void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
 	WWDISPLAY_HDR_INFO info = {};
 	if (!hwnd || !sdl_win32_hdr_info(hwnd, &info))
 		return;
+	/* An HDR monitor with BT.2020's colours that is not there: a peak HDR
+	 * content is often made for, and the full-frame peak as KWin's default for
+	 * SDR white, where the tone mapping has it. */
+	const auto mode = SdlWindow::hdrMode();
+	const bool toneMap = (mode == SdlWindow::HdrMode::toneMap) ||
+	                     ((mode == SdlWindow::HdrMode::always) && !(info.flags & WWDISPLAY_HDR_ON));
+	if (toneMap)
+		info = { .flags = WWDISPLAY_HDR_ON,
+		         .sdrWhite = 203,
+		         .maxLuminance = 1000,
+		         .maxFullFrame = 203,
+		         .minLuminance = 0,
+		         .primaries = { 35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450 } };
 	/* Only the presenter can show HDR frames. */
-	if (!window.hasPresenter())
+	if (!window.hasPresenter() || (mode == SdlWindow::HdrMode::off))
 		info.flags &= ~WWDISPLAY_HDR_ON;
 	window.setSdrWhite(static_cast<float>(info.sdrWhite));
+	if (window.setToneMap(toneMap))
+		_sdl->requestRedraw();
 	const auto rc = ww->SetHdrInfo(ww, window.monitorIndex(), &info);
 	if (rc != CHANNEL_RC_OK)
 		WLog_WARN(TAG, "sending the HDR state failed: 0x%08" PRIx32, rc);

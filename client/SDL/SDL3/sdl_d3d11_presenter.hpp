@@ -137,6 +137,8 @@ class SdlD3D11Presenter
 	/* The SDR white level of the monitor in nits: where the sRGB overlays'
 	 * white goes in a PQ swap chain. */
 	void setSdrWhite(float nits);
+	/* Show PQ frames in an sRGB swap chain, tone mapped by the shader. */
+	void setToneMap(bool enable);
 
 	/* For the stats overlay: the swap chain's colour space, and how Windows
 	 * showed the frames since the last call (composed by DWM, or scanned

@@ -63,6 +63,7 @@ static constexpr auto stop_after_seconds = "stop-after-seconds";
 static constexpr auto sdl_presenter = "sdl-presenter";
 static constexpr auto sdl_zero_copy = "sdl-zero-copy";
 static constexpr auto sdl_vail = "sdl-vail";
+static constexpr auto hdr_mode = "hdr";
 static constexpr auto sdl_stats_log = "sdl-stats-log";
 static constexpr auto sdl_touchpad_gestures = "sdl-touchpad-gestures";
 static constexpr auto sdl_windows = "sdl-windows";
@@ -130,6 +131,12 @@ SdlContext::SdlContext(rdpContext* context)
 	                  nullptr,
 	                  "Presenter shares GPU textures with the WSL VM for the compositor to draw "
 	                  "into (Windows), -sdl-vail for gfxredir" });
+	_args.push_back({ hdr_mode, COMMAND_LINE_VALUE_REQUIRED, "auto|always|tonemap|off", "auto",
+	                  nullptr, -1, nullptr,
+	                  "Offer HDR to the server while the monitor has HDR on (auto), always, and "
+	                  "tone map its frames to SDR while the monitor has HDR off (always) or in any "
+	                  "case (tonemap), or never (off) (Windows, needs the presenter and "
+	                  "weaselwayd)" });
 	_args.push_back({ sdl_touchpad_gestures, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse,
 	                  nullptr, -1, nullptr,
 	                  "Forward 3+ finger touchpad gestures as touch input (Windows)" });
@@ -2447,6 +2454,25 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		else if (strcmp(arg->Name, sdl_vail) == 0)
 		{
 			sdl->_vailWanted = (arg->Value != nullptr);
+		}
+		else if (strcmp(arg->Name, hdr_mode) == 0)
+		{
+			const std::string mode = arg->Value ? arg->Value : "";
+			if (mode == "auto")
+				SdlWindow::setHdrMode(SdlWindow::HdrMode::automatic);
+			else if (mode == "always")
+				SdlWindow::setHdrMode(SdlWindow::HdrMode::always);
+			else if (mode == "tonemap")
+				SdlWindow::setHdrMode(SdlWindow::HdrMode::toneMap);
+			else if (mode == "off")
+				SdlWindow::setHdrMode(SdlWindow::HdrMode::off);
+			else
+			{
+				WLog_ERR(CLIENT_TAG("SDL"),
+				         "Invalid /%s value '%s', expected auto, always, tonemap or off", hdr_mode,
+				         mode.c_str());
+				return -2;
+			}
 		}
 		else if (strcmp(arg->Name, sdl_no_vsync) == 0)
 		{

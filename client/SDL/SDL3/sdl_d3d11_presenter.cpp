@@ -155,6 +155,34 @@ namespace
 	    "  return float4(tex.Sample(smp, uv).rgb, 1);\n"
 	    "}\n";
 
+	/* A PQ frame for an sRGB swap chain: AgX tone mapping with white at the
+	 * 203 nits of ITU-R BT.2408, which compositors draw SDR white at by
+	 * default. The matrices (for BT.2020) and the curve, a polynomial instead
+	 * of a lookup table, are the ones of three.js and Filament. */
+	const char toneMapShader[] =
+	    "Texture2D tex : register(t0);\n"
+	    "SamplerState smp : register(s0);\n"
+	    "static const float3x3 inset = {\n"
+	    "  0.856627, 0.095121, 0.048252, 0.137319, 0.761242, 0.101439,\n"
+	    "  0.111898, 0.076799, 0.811302 };\n"
+	    "static const float3x3 outset = {\n"
+	    "  1.127101, -0.110607, -0.016494, -0.141330, 1.157824, -0.016494,\n"
+	    "  -0.141330, -0.110607, 1.251936 };\n"
+	    "static const float3x3 bt2020to709 = {\n"
+	    "  1.6605, -0.5876, -0.0728, -0.1246, 1.1329, -0.0083, -0.0182, -0.1006, 1.1187 };\n"
+	    "float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+	    "  float3 v = pow(tex.Sample(smp, uv).rgb, 1 / 78.84375);\n"
+	    "  v = pow(max(v - 0.8359375, 0) / (18.8515625 - 18.6875 * v), 1 / 0.1593017578125);\n"
+	    "  v = mul(inset, v * 10000 / 203);\n"
+	    "  v = saturate((log2(max(v, 1e-10)) + 12.47393) / (4.026069 + 12.47393));\n"
+	    "  v = (((((15.5 * v - 40.14) * v + 31.96) * v - 6.868) * v + 0.4298) * v + 0.1191) * v\n"
+	    "      - 0.00232;\n"
+	    "  v = pow(max(mul(outset, v), 0), 2.2);\n"
+	    "  v = saturate(mul(bt2020to709, v));\n"
+	    "  v = v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055;\n"
+	    "  return float4(v, 1);\n"
+	    "}\n";
+
 	using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*,
 	                                   ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**,
 	                                   ID3DBlob**);
@@ -280,6 +308,12 @@ struct SdlD3D11Presenter::Impl
 	Uint32 tagColorspace = 0;
 	Uint32 tagEotf = 0;
 	float sdrWhite = 80.0f;
+	/* See setToneMap(). */
+	bool toneMap = false;
+	[[nodiscard]] bool toneMapped() const
+	{
+		return toneMap && (tagEotf == 2);
+	}
 	DXGI_COLOR_SPACE_TYPE space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	bool spaceSet = false;
 	std::vector<DXGI_COLOR_SPACE_TYPE> unsupported;
@@ -296,6 +330,7 @@ struct SdlD3D11Presenter::Impl
 	ComPtr<ID3D11RenderTargetView> backBuffer;
 	ComPtr<ID3D11VertexShader> vs;
 	ComPtr<ID3D11PixelShader> ps;
+	ComPtr<ID3D11PixelShader> toneMapPs;
 	ComPtr<ID3D11PixelShader> overlayPs;
 	ComPtr<ID3D11BlendState> overlayBlend;
 	/* The overlay shader's constants, OverlayParams. */
@@ -1182,6 +1217,12 @@ bool SdlD3D11Presenter::Impl::init()
 	                                     ps.put()),
 	           "CreatePixelShader"))
 		return false;
+	if (!compile(toneMapShader, sizeof(toneMapShader) - 1, "ps_4_0", blob))
+		return false;
+	if (failed(device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
+	                                     toneMapPs.put()),
+	           "CreatePixelShader (tone map)"))
+		return false;
 	if (!compile(overlayShader, sizeof(overlayShader) - 1, "ps_4_0", blob))
 		return false;
 	if (failed(device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
@@ -1283,7 +1324,7 @@ void SdlD3D11Presenter::Impl::applyColorSpace()
 	/* weaselway's tags, as dxgdrm has them: EOTF 2 is PQ, colorspace 9
 	 * BT.2020. Windows has no colour space for BT.2020 with sRGB's curve. */
 	auto wanted = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-	if (tagEotf == 2)
+	if (tagEotf == 2 && !toneMap)
 		wanted = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 	else if ((tagColorspace == 9) && (tagEotf == 0))
 		wanted = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020;
@@ -1766,8 +1807,15 @@ void SdlD3D11Presenter::setSdrWhite(float nits)
 	_impl->sdrWhite = nits;
 }
 
+void SdlD3D11Presenter::setToneMap(bool enable)
+{
+	_impl->toneMap = enable;
+}
+
 const char* SdlD3D11Presenter::colorSpaceName() const
 {
+	if (_impl->toneMapped())
+		return "PQ tone mapped to sRGB";
 	switch (_impl->space)
 	{
 		case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
@@ -1860,7 +1908,8 @@ bool SdlD3D11Presenter::draw()
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	context->VSSetShader(_impl->vs.get(), nullptr, 0);
-	context->PSSetShader(_impl->ps.get(), nullptr, 0);
+	context->PSSetShader(_impl->toneMapped() ? _impl->toneMapPs.get() : _impl->ps.get(), nullptr,
+	                     0);
 	context->PSSetShaderResources(0, 1, &view);
 	context->PSSetSamplers(0, 1, &sampler);
 	context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
