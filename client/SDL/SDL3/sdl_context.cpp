@@ -1319,7 +1319,8 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 		}
 	}
 
-	if (useLocalScale())
+	const bool scaled = useLocalScale();
+	if (scaled)
 	{
 		window.setOffsetX(0);
 		window.setOffsetY(0);
@@ -1334,21 +1335,19 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 
 		_localScale = { static_cast<float>(size.w) / static_cast<float>(gdi->width),
 			            static_cast<float>(size.h) / static_cast<float>(gdi->height) };
-		if (vail)
-		{
-			if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, _localScale,
-			                       sharedRects, target->vailColorspace, target->vailEotf))
-				vailDropTarget(*target, 1);
-		}
-		else if (!window.drawScaledRects(surface, _localScale,
-		                                 fromSharedMemory ? sharedRects : rects))
-			return false;
 	}
-	else if (vail)
+
+	if (vail)
 	{
-		if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, { 1.0f, 1.0f },
-		                       sharedRects, target->vailColorspace, target->vailEotf))
+		const SDL_FPoint scale = scaled ? _localScale : SDL_FPoint{ 1.0f, 1.0f };
+		if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, scale, sharedRects,
+		                       target->vailColorspace, target->vailEotf))
 			vailDropTarget(*target, 1);
+	}
+	else if (scaled)
+	{
+		if (!window.drawScaledRects(surface, _localScale, fromSharedMemory ? sharedRects : rects))
+			return false;
 	}
 	else
 	{
