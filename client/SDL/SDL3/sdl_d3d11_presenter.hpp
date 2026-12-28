@@ -82,6 +82,8 @@ class SdlD3D11Presenter
 		section,          /* by the GPU, straight from the section */
 		vail,             /* not at all: drawn from the texture the guest drew into */
 		vailCrossAdapter, /* by the GPU, through system memory from another adapter */
+		host,             /* like vail, from a texture of wulkan-host.exe */
+		hostCrossAdapter,
 	};
 
 	/* What an upload did, for the stats overlay. */

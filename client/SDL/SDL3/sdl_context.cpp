@@ -3872,6 +3872,13 @@ void SdlContext::notifyUploadPath(int path)
 		case Path::vailCrossAdapter:
 			text = "GPU sharing over VAIL,\ncopied from the other GPU through system memory";
 			break;
+		case Path::host:
+			text = "wulkan: zero copy from the Windows Vulkan driver";
+			color = 0x1e5c2b;
+			break;
+		case Path::hostCrossAdapter:
+			text = "wulkan, copied from the other GPU through system memory";
+			break;
 		case Path::section:
 			text = "Shared memory: frames go through system memory";
 			break;

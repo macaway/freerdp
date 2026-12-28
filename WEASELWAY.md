@@ -129,8 +129,8 @@ and the client copies it onto the GPU again.
 
 At startup the client logs the path its frames take (`frames: ...`) and
 shows it in a note in each window: dark green when they stay on one GPU,
-dark yellow when they go through system memory (VAIL across adapters, or
-gfxredir).
+dark yellow when they go through system memory (VAIL or wulkan across
+adapters, or gfxredir). With wulkan the note says so.
 
 Sharing needs no service and no elevation. The client creates each texture
 as a shared Direct3D 12 resource and passes its NT handle to

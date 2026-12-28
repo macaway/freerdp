@@ -1617,8 +1617,14 @@ bool SdlD3D11Presenter::uploadShared(Uint64 id, const std::vector<SDL_Rect>& rec
 			return false;
 	}
 	if (info)
-		*info = { rectBytes(clipped),
-			      entry.remote ? UploadPath::vailCrossAdapter : UploadPath::vail };
+	{
+		const bool host = SdlWindow::isHostTexture(id);
+		info->bytes = rectBytes(clipped);
+		if (entry.remote)
+			info->path = host ? UploadPath::hostCrossAdapter : UploadPath::vailCrossAdapter;
+		else
+			info->path = host ? UploadPath::host : UploadPath::vail;
+	}
 	return true;
 }
 
