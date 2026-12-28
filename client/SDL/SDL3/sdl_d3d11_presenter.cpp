@@ -1786,9 +1786,14 @@ std::string SdlD3D11Presenter::compositionMode()
 	_impl->mediaStats = true;
 	static const std::array<const char*, 4> names = { "composed", "overlay", "direct", "failed" };
 	std::string text;
+	/* The counts matter only if there is more than one. */
+	const auto kinds =
+	    std::count_if(_impl->modes.begin(), _impl->modes.end(), [](auto n) { return n > 0; });
 	for (size_t i = 0; i < names.size(); i++)
 	{
-		if (_impl->modes[i] > 0)
+		if ((_impl->modes[i] > 0) && (kinds == 1) && (_impl->noStats == 0))
+			text = names[i];
+		else if (_impl->modes[i] > 0)
 			text += std::string(text.empty() ? "" : " ") + names[i] + " " +
 			        std::to_string(_impl->modes[i]);
 	}

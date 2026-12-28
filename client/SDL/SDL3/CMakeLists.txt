@@ -39,6 +39,7 @@ set(SRCS
     sdl_disp.cpp
     sdl_disp.hpp
     sdl_display_offsets.hpp
+    sdl_frame_columns.hpp
     sdl_monitor.cpp
     sdl_monitor.hpp
     sdl_freerdp.hpp
@@ -229,6 +230,11 @@ if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
   set_target_properties(TestSDLDisplayOffsets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
   add_test(NAME TestSDLDisplayOffsets COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLDisplayOffsets)
   set_property(TARGET TestSDLDisplayOffsets PROPERTY FOLDER "FreeRDP/Client/Test")
+
+  add_executable(TestSDLFrameColumns test/TestSDLFrameColumns.cpp)
+  set_target_properties(TestSDLFrameColumns PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLFrameColumns COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLFrameColumns)
+  set_property(TARGET TestSDLFrameColumns PROPERTY FOLDER "FreeRDP/Client/Test")
 
   add_executable(TestSDLClipFormatSelection test/TestSDLClipFormatSelection.cpp)
   target_link_libraries(TestSDLClipFormatSelection PRIVATE winpr)

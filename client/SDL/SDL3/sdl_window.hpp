@@ -33,6 +33,8 @@
 #include <freerdp/settings_types.h>
 #include <freerdp/client/wwdisplay.h>
 
+#include "sdl_frame_columns.hpp"
+
 class SdlOverlay;
 class SdlOverlayPainter;
 class SdlD3D11Presenter;
@@ -247,13 +249,11 @@ class SdlWindow
 	 * overlay as avg/max per sampling window. */
 	enum StatStage
 	{
-		STAT_WAIT,      /* gfxredir present queued -> SDL thread starts on it */
-		STAT_LOCK,      /* waiting for the context lock */
-		STAT_UPLOAD,    /* SDL_UpdateTexture: shared memory -> GPU texture */
-		STAT_RENDER,    /* texture -> render target, flushed */
-		STAT_ACK,       /* returning superseded buffers to the server */
+		STAT_WAIT,      /* gfxredir present queued -> the context lock taken to draw it */
+		STAT_UPLOAD,    /* shared memory -> GPU texture, or the switch to a shared texture */
+		STAT_RENDER,    /* SDL renderer only: texture -> render target, flushed */
 		STAT_SWAPWAIT,  /* presenter only: uploaded, waiting for the swap chain */
-		STAT_COMPOSITE, /* render target -> backbuffer and overlays, flushed */
+		STAT_COMPOSITE, /* onto the backbuffer, with the overlays, flushed */
 		STAT_PRESENT,   /* SDL_RenderPresent */
 		STAT_TOTAL,     /* gfxredir present queued -> SDL_RenderPresent returned */
 		STAT_COUNT
@@ -273,27 +273,32 @@ class SdlWindow
 		/* One frame for the graphs. */
 		struct Sample
 		{
-			std::array<float, STAT_COUNT> ms{}; /* stage times */
-			float intervalMs = 0.0f; /* since the window's previous present, 0 for the first */
-			bool late = false;
-			bool dropped = false; /* it replaced frames that were never shown */
+			std::array<float, STAT_COUNT> ms{}; /* stage times, 0 if dropped */
+			SdlFrameColumns::Place place{ .gap = 1 };
+			bool placed = false;  /* false without vsync or a known vblank */
+			bool waited = false;  /* for the swap chain to take the frame before */
+			bool dropped = false; /* never shown, a newer one replaced it */
 		};
 		std::array<Stage, STAT_COUNT> stages{};
 		std::array<Uint64, STAT_COUNT> frame{};
 		std::array<bool, STAT_COUNT> frameHas{};
 		Uint64 frameQueuedAt = 0;
-		Uint64 frameDropped = 0; /* replaced by the frame being drawn, never shown */
+		Uint64 frameReadyAt = 0; /* uploaded, 0 until then */
+		Uint64 ackOwedSince = 0; /* arrival of a frame whose ack is not sent yet */
+		Stage ack;               /* from a frame's arrival until its ack */
 		/* Per sampling window: frames that arrived and the time between them,
-		 * each frame's latency (queued -> presented), and of the frames whose
-		 * deadline is known, how many missed it. */
+		 * each frame's latency (queued -> presented). Of the refreshes that
+		 * should have had a frame, how many had none in time. */
 		Uint64 framesIn = 0;
 		std::vector<float> arrivalMs;
 		std::vector<float> latencyMs;
 		Uint64 lateFrames = 0;
 		Uint64 deadlineFrames = 0;
+		Uint64 waitedFrames = 0;
 		Uint64 droppedFrames = 0;
+		SdlFrameColumns columns;
 		/* The last frames for the graphs, oldest at historyNext once full. */
-		std::array<Sample, 512> history{};
+		std::array<Sample, 256> history{};
 		size_t historyNext = 0;
 		size_t historyCount = 0;
 	};
@@ -301,11 +306,13 @@ class SdlWindow
 	/* The drawing thread only, like everything below. No-ops unless
 	 * showStats() is on. */
 	void addStat(StatStage stage, Uint64 ns);
-	/* STAT_ACK: an ack delays the frame drawn and not shown yet, if any. */
-	void addAckStat(Uint64 ns);
+	/* The server has the ack for the frame drawn last and may draw into the
+	 * buffer shown before it. */
+	void addAckStat();
 	/* SDL_GetTicksNS() at which the frame about to be drawn was queued, and
-	 * how many frames that arrived since the last one drawn it replaces. */
-	void setFrameQueuedAt(Uint64 ns, Uint64 skipped);
+	 * the same for frames that arrived since the last one drawn and that it
+	 * replaces. */
+	void setFrameQueuedAt(Uint64 ns, const std::vector<Uint64>& skipped);
 	/* Frames arrived from the server, each intervalNs after the one before,
 	 * 0 for the first. */
 	void countFramesIn(const std::vector<Uint64>& intervalsNs);
@@ -340,19 +347,17 @@ class SdlWindow
 	bool ensureGdiTexture(SDL_Surface* surface);
 
 	[[nodiscard]] static bool vsync();
-	/* Folds the frame's stage times into the stats. intervalNs is the time
-	 * since the window's previous present; late is 1 if the frame missed its
-	 * vblank, 0 if not, -1 if unknown. */
-	void commitFrameStats(Uint64 intervalNs, int late);
+	/* Folds the presented frame's stage times into the stats. */
+	void commitFrameStats();
+	/* Adds a frame that was ready to draw at readyNs to the graphs. */
+	void addFrameSample(FrameStats::Sample sample, Uint64 readyNs);
 	/* A frame was drawn and not presented yet. */
 	bool _frameUnshown = false;
 	FrameStats _frameStats;
-	/* See commitFrameStats(). */
-	[[nodiscard]] int missedVBlank(Uint64 queuedNs, Uint64 nowNs);
-	[[nodiscard]] Uint64 frameInterval(Uint64 nowNs);
+	/* One refresh of the monitor in ms, 0 if unknown. */
+	[[nodiscard]] double refreshPeriodMs();
 	/* The monitor's vblank, created on first use; nullptr if unknown. */
 	[[nodiscard]] SdlWin32VBlank* vblank();
-	Uint64 _lastPresentNs = 0;
 	[[nodiscard]] static float statsScale();
 
 	/* Draws the overlay onto the backbuffer. Call with the render target unset
@@ -396,21 +401,14 @@ class SdlWindow
 	 * touched when showStats() is on. */
 	Uint64 _statsWindowStart = 0; /* SDL_GetTicksNS() at the window's start */
 	Uint64 _statsFrames = 0;      /* presents */
-	Uint64 _statsBlits = 0;       /* SDL_UpdateTexture calls */
-	Uint64 _statsBytes = 0;       /* bytes handed to SDL_UpdateTexture */
-	/* Presenter uploads by how they were copied: [0] by the CPU into staging,
-	 * [1] zero copy. busy is the time spent in upload(). */
-	struct UploadStat
-	{
-		Uint64 count = 0;
-		Uint64 bytes = 0;
-		Uint64 busyNS = 0;
-	};
-	std::array<UploadStat, 3> _statsUploads{};
+	Uint64 _statsUploads = 0;     /* frames uploaded, also ones never presented */
+	Uint64 _statsBytes = 0;       /* uploaded, or changed in a shared texture */
+	Uint64 _statsUploadNs = 0;    /* the time that took */
 	/* SdlD3D11Presenter::UploadPath of the last upload, -1 before the first. */
 	int _uploadPath = -1;
 	std::vector<std::string> _statsText; /* last formatted result, redrawn every frame */
 	std::vector<SdlTextColor> _statsColors; /* parts of _statsText in a colour */
+	size_t _statsTable = 0; /* first line of the stage table, the last lines; 0 without one */
 
 	std::unique_ptr<SdlD3D11Presenter> _presenter;
 	bool _presentPending = false; /* uploaded, not presented yet */

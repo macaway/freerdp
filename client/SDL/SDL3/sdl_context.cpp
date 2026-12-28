@@ -1203,10 +1203,8 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 	auto size = window.rect();
 	vailMakeBuffers(window);
 
-	const auto lockStart = SDL_GetTicksNS();
 	std::unique_lock lock(_critical);
 	const auto lockDone = SDL_GetTicksNS();
-	window.addStat(SdlWindow::STAT_LOCK, lockDone - lockStart);
 
 	/* While gfxredir drives the output the pixels live in the server's shared
 	 * memory, so upload from there instead of the gdi primary buffer. Each
@@ -1281,12 +1279,14 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 			if (presentId != target->drawnPresentId)
 			{
 				const auto queuedAt = target->pending.back().queuedAtNS;
-				const auto skipped = std::count_if(
-				    target->pending.begin(), target->pending.end(),
-				    [target, presentId](const GfxRedirPending& p)
-				    { return (p.presentId > target->drawnPresentId) && (p.presentId < presentId); });
-				window.setFrameQueuedAt(queuedAt, static_cast<Uint64>(skipped));
-				window.addStat(SdlWindow::STAT_WAIT, lockStart - queuedAt);
+				std::vector<Uint64> skipped;
+				for (const auto& p : target->pending)
+				{
+					if ((p.presentId > target->drawnPresentId) && (p.presentId < presentId))
+						skipped.push_back(p.queuedAtNS);
+				}
+				window.setFrameQueuedAt(queuedAt, skipped);
+				window.addStat(SdlWindow::STAT_WAIT, lockDone - queuedAt);
 			}
 			target->drawnPresentId = presentId;
 		}
@@ -2601,11 +2601,9 @@ void SdlContext::renderThreadMain()
 		if (!ackOwed || copiesPending())
 			return;
 		ackOwed = false;
-		const auto ackStart = SDL_GetTicksNS();
 		gfxRedirCompletePresent();
-		const auto ackNs = SDL_GetTicksNS() - ackStart;
 		for (auto& window : _windows)
-			window.second.addAckStat(ackNs);
+			window.second.addAckStat();
 	};
 
 	while (!_renderStop)
@@ -3437,11 +3435,9 @@ bool SdlContext::drawToWindows(const std::vector<SDL_Rect>& rects)
 
 	/* The uploads were the last read of the superseded gfxredir buffers, so
 	 * hand them back before waiting for vsync. */
-	const auto ackStart = SDL_GetTicksNS();
 	gfxRedirCompletePresent();
-	const auto ackNs = SDL_GetTicksNS() - ackStart;
 	for (auto& window : _windows)
-		window.second.addAckStat(ackNs);
+		window.second.addAckStat();
 
 	for (auto& window : _windows)
 		window.second.updateSurface((&window.second == overlayWindow()) ? &_overlay : nullptr);

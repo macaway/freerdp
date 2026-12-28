@@ -562,16 +562,12 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, in
 
 	if (showStats())
 	{
-		_statsBlits += rects.empty() ? 1 : rects.size();
-		_statsBytes += info.bytes;
+		_frameStats.frameReadyAt = now;
 		if (info.bytes > 0)
 		{
-			auto& stat = _statsUploads[(info.path >= Path::vail) ? 2
-			                           : (info.path == Path::section) ? 1
-			                                                          : 0];
-			stat.count++;
-			stat.bytes += info.bytes;
-			stat.busyNS += now - start;
+			_statsUploads++;
+			_statsBytes += info.bytes;
+			_statsUploadNs += now - start;
 		}
 	}
 	_gdiTextureW = w;
@@ -939,14 +935,15 @@ bool SdlWindow::upload(SDL_Surface* surface, const SDL_Rect& srcRect)
 		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "SDL_UpdateTexture: %s", SDL_GetError());
 		return false;
 	}
-	addStat(STAT_UPLOAD, SDL_GetTicksNS() - uploadStart);
+	const auto uploadNs = SDL_GetTicksNS() - uploadStart;
+	addStat(STAT_UPLOAD, uploadNs);
 
 	if (showStats())
 	{
 		/* The dirty region, not the whole surface: this is what was actually
 		 * handed over, so it tracks the incremental path rather than the
 		 * framebuffer size. */
-		_statsBlits++;
+		_statsUploadNs += uploadNs;
 		_statsBytes += 1ull * srcRect.w * srcRect.h * static_cast<unsigned>(bpp);
 	}
 	return true;
@@ -1002,10 +999,13 @@ static bool s_presenter = false;
 static bool s_zeroCopy = true;
 static FILE* s_statsLog = nullptr; /* never closed, lives as long as the process */
 
-/* Graph and legend colours per stage, 0xRRGGBB, and for late frames. */
+/* Graph and legend colours per stage, 0xRRGGBB, and for what became of a
+ * frame. One that waited has the colour of STAT_SWAPWAIT. */
 static constexpr std::array<Uint32, SdlWindow::STAT_COUNT> s_stageColors = {
-	0x64b5f6, 0xffb74d, 0x81c784, 0xf06292, 0xa1887f, 0xba68c8, 0xfff176, 0xbdbdbd, 0xe6e1e5
+	0x64b5f6, 0x81c784, 0xf06292, 0xba68c8, 0xfff176, 0xbdbdbd, 0xe6e1e5
 };
+static constexpr Uint32 s_inTimeColor = 0xe6e1e5;
+static constexpr Uint32 s_waitedColor = s_stageColors[SdlWindow::STAT_SWAPWAIT];
 static constexpr Uint32 s_lateColor = 0xef5350;
 static constexpr Uint32 s_droppedColor = 0x4dd0e1;
 
@@ -1094,10 +1094,13 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 {
 #if defined(_WIN32)
 	const auto drawStart = SDL_GetTicksNS();
-	addStat(STAT_SWAPWAIT, drawStart - _presentPendingSince);
 
 	/* Only a cursor moved: no frame for the stats or the server's timing. */
 	const bool frame = !_presentCursorOnly;
+	if (frame)
+		addStat(STAT_SWAPWAIT,
+		        drawStart - ((_frameStats.frameReadyAt != 0) ? _frameStats.frameReadyAt
+		                                                     : _presentPendingSince));
 	_presentPending = false;
 	_presentSlot = false;
 	_presentCursorOnly = false;
@@ -1121,7 +1124,8 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 	if (!_presenter->draw())
 		return;
 	const auto presentStart = SDL_GetTicksNS();
-	addStat(STAT_COMPOSITE, presentStart - drawStart);
+	if (frame)
+		addStat(STAT_COMPOSITE, presentStart - drawStart);
 
 	if (!_presenter->present())
 		return;
@@ -1135,18 +1139,13 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 	{
 		const auto now = SDL_GetTicksNS();
 		addStat(STAT_PRESENT, now - presentStart);
-		int late = -1;
 		if (_frameStats.frameQueuedAt != 0)
-		{
 			addStat(STAT_TOTAL, now - _frameStats.frameQueuedAt);
-			late = missedVBlank(_frameStats.frameQueuedAt, now);
-		}
-		commitFrameStats(frameInterval(now), late);
+		commitFrameStats();
 		_statsFrames++;
 		/* New numbers twice a second, the graphs ten times. Shows from the
 		 * first present after the overlay thread is done. */
-		const bool graphs = _statsText.size() > STAT_COUNT;
-		if (updateStats() || (graphs && (now - _overlayPostedNs >= 100000000ull)))
+		if (updateStats() || ((_statsTable != 0) && (now - _overlayPostedNs >= 100000000ull)))
 		{
 			_overlayPostedNs = now;
 			updatePresenterOverlay();
@@ -1231,37 +1230,13 @@ SdlWin32VBlank* SdlWindow::vblank()
 	return _vblank.get();
 }
 
-/* The swap chain takes a frame at a vblank, so a frame is presented right
- * after the first vblank after it was queued. It is late if it is presented
- * after the second: it shows a refresh later than it could have. */
-int SdlWindow::missedVBlank([[maybe_unused]] Uint64 queuedNs, [[maybe_unused]] Uint64 nowNs)
+double SdlWindow::refreshPeriodMs()
 {
 #if defined(_WIN32)
-	if (!s_vsync || (nowNs < queuedNs) || !vblank())
-		return -1;
-	LARGE_INTEGER qpc = {};
-	LARGE_INTEGER freq = {};
-	(void)QueryPerformanceCounter(&qpc);
-	(void)QueryPerformanceFrequency(&freq);
-	const auto ago = static_cast<double>(SDL_GetTicksNS() - queuedNs) / 1e9 *
-	                 static_cast<double>(freq.QuadPart);
-	const auto slack = _vblank->slackUs(qpc.QuadPart - static_cast<Sint64>(ago));
-	const auto period = _vblank->periodUs();
-	if ((slack < 0) || (period <= 0))
-		return -1;
-	return ((nowNs - queuedNs) / 1000 > static_cast<Uint64>(slack) + static_cast<Uint64>(period))
-	           ? 1
-	           : 0;
-#else
-	return -1;
+	if (const auto us = vblank() ? _vblank->periodUs() : -1; us > 0)
+		return us / 1000.0;
 #endif
-}
-
-Uint64 SdlWindow::frameInterval(Uint64 nowNs)
-{
-	const auto interval = (_lastPresentNs != 0) ? nowNs - _lastPresentNs : 0;
-	_lastPresentNs = nowNs;
-	return interval;
+	return 0.0;
 }
 
 void SdlWindow::setCursorImage(const std::shared_ptr<SDL_Surface>& image, SDL_Point hotspot)
@@ -1344,24 +1319,40 @@ void SdlWindow::addStat(StatStage stage, Uint64 ns)
 	_frameStats.frameHas[stage] = true;
 }
 
-void SdlWindow::addAckStat(Uint64 ns)
+void SdlWindow::addAckStat()
 {
-	if (_frameUnshown)
-		addStat(STAT_ACK, ns);
+	auto& fs = _frameStats;
+	if (fs.ackOwedSince == 0)
+		return;
+	const auto ns = SDL_GetTicksNS() - std::exchange(fs.ackOwedSince, 0);
+	fs.ack.sum += ns;
+	fs.ack.max = std::max(fs.ack.max, ns);
+	fs.ack.count++;
 }
 
-void SdlWindow::setFrameQueuedAt(Uint64 ns, Uint64 skipped)
+void SdlWindow::setFrameQueuedAt(Uint64 ns, const std::vector<Uint64>& skipped)
 {
 	/* Only commitFrameStats() clears it, so a value from before the stats were
 	 * turned on would count as the first frame's latency. */
 	if (!s_showStats)
 		return;
+	auto& fs = _frameStats;
+	FrameStats::Sample dropped;
+	dropped.dropped = true;
 	/* The frame drawn before is still waiting for the swap chain. */
 	if (_frameUnshown)
-		skipped++;
+	{
+		addFrameSample(dropped, (fs.frameReadyAt != 0) ? fs.frameReadyAt : fs.frameQueuedAt);
+		fs.frame.fill(0);
+		fs.frameHas.fill(false);
+	}
+	for (const auto queuedAt : skipped)
+		addFrameSample(dropped, queuedAt);
 	_frameUnshown = true;
-	_frameStats.frameQueuedAt = ns;
-	_frameStats.frameDropped += skipped;
+	fs.frameQueuedAt = ns;
+	fs.frameReadyAt = 0;
+	if (fs.ackOwedSince == 0)
+		fs.ackOwedSince = ns;
 }
 
 void SdlWindow::countFramesIn(const std::vector<Uint64>& intervalsNs)
@@ -1378,7 +1369,7 @@ void SdlWindow::countFramesIn(const std::vector<Uint64>& intervalsNs)
 	}
 }
 
-void SdlWindow::commitFrameStats(Uint64 intervalNs, int late)
+void SdlWindow::commitFrameStats()
 {
 	auto& fs = _frameStats;
 	for (size_t x = 0; x < fs.stages.size(); x++)
@@ -1392,27 +1383,58 @@ void SdlWindow::commitFrameStats(Uint64 intervalNs, int late)
 	}
 	if (fs.frameHas[STAT_TOTAL])
 		fs.latencyMs.push_back(static_cast<float>(fs.frame[STAT_TOTAL]) / 1e6f);
-	if (late >= 0)
+	/* A redraw is no frame of the server's. */
+	if (fs.frameQueuedAt != 0)
 	{
-		fs.deadlineFrames++;
-		if (late > 0)
-			fs.lateFrames++;
+		FrameStats::Sample sample;
+		for (size_t x = 0; x < sample.ms.size(); x++)
+			sample.ms[x] = static_cast<float>(fs.frame[x]) / 1e6f;
+		/* Without a frame in its way, the swap chain takes one at once. */
+		sample.waited = fs.frame[STAT_SWAPWAIT] > 500000;
+		addFrameSample(sample, (fs.frameReadyAt != 0) ? fs.frameReadyAt : fs.frameQueuedAt);
 	}
-
-	auto& sample = fs.history[fs.historyNext];
-	for (size_t x = 0; x < sample.ms.size(); x++)
-		sample.ms[x] = static_cast<float>(fs.frame[x]) / 1e6f;
-	sample.intervalMs = static_cast<float>(intervalNs) / 1e6f;
-	sample.late = late > 0;
-	sample.dropped = fs.frameDropped > 0;
-	fs.droppedFrames += fs.frameDropped;
-	fs.frameDropped = 0;
 	_frameUnshown = false;
-	fs.historyNext = (fs.historyNext + 1) % fs.history.size();
-	fs.historyCount = std::min(fs.historyCount + 1, fs.history.size());
 	fs.frame.fill(0);
 	fs.frameHas.fill(false);
 	fs.frameQueuedAt = 0;
+	fs.frameReadyAt = 0;
+}
+
+void SdlWindow::addFrameSample(FrameStats::Sample sample, [[maybe_unused]] Uint64 readyNs)
+{
+	auto& fs = _frameStats;
+#if defined(_WIN32)
+	const auto periodMs = s_vsync ? refreshPeriodMs() : 0.0;
+	if (periodMs > 0.0)
+	{
+		LARGE_INTEGER qpc = {};
+		LARGE_INTEGER freq = {};
+		(void)QueryPerformanceCounter(&qpc);
+		(void)QueryPerformanceFrequency(&freq);
+		const auto ago = static_cast<double>(SDL_GetTicksNS() - readyNs) / 1e9 *
+		                 static_cast<double>(freq.QuadPart);
+		const auto slack = _vblank->slackUs(qpc.QuadPart - static_cast<Sint64>(ago));
+		if (slack >= 0)
+		{
+			sample.place =
+			    fs.columns.place(static_cast<double>(readyNs) / 1e6, slack / 1000.0, periodMs);
+			sample.placed = true;
+		}
+	}
+#endif
+	if (sample.dropped)
+		fs.droppedFrames++;
+	else if (sample.waited)
+		fs.waitedFrames++;
+	if (sample.placed)
+	{
+		const auto missed = static_cast<Uint64>(sample.place.missed);
+		fs.deadlineFrames += missed + (sample.dropped ? 0 : 1);
+		fs.lateFrames += missed + ((!sample.dropped && (sample.place.earlyMs < 0.0)) ? 1 : 0);
+	}
+	fs.history[fs.historyNext] = sample;
+	fs.historyNext = (fs.historyNext + 1) % fs.history.size();
+	fs.historyCount = std::min(fs.historyCount + 1, fs.history.size());
 }
 
 void SdlWindow::setShowDamage(bool enable)
@@ -1485,21 +1507,29 @@ static constexpr BoxStyle s_snackbarStyle = { SdlWindow::notificationColor, 1.0f
 /* A dark Material 3 card (surface container high, 12dp corners). */
 static constexpr BoxStyle s_cardStyle = { 0x2b2930, 0.94f, 0xe6e1e5, 0.9f, 1.2f, 1.0f };
 
+/* Text next to the lines of a text box, right aligned at x and centred on y. */
+struct TextLabel
+{
+	std::wstring text;
+	int x;
+	int y;
+};
+
 /* Lines of text for a rounded Material surface with a drop shadow, as
  * premultiplied BGRA32. The surface holds only the text; the presenter draws
  * the box and shadow under it from the SDL_D3D11_OVERLAY_* properties. The
  * box starts marginX/marginY from the top left, or further if the shadow
  * needs the room. Sizes are in points, times scale. GDI draws the text
  * because SDL only has its 8px debug font. colors tints parts of lines (ASCII
- * only, not after a tab). lineRects gets where each line's text goes, for the
- * caller to draw next to it; the box is as wide as the longest, or as what
- * minTextW returns for those rects. */
+ * only, not after a tab). The box is as wide as the longest line. minTextW gets
+ * where each line's text goes and returns a width the box has to have at
+ * least, for the caller to draw next to the text; it may also fill labels. */
 static SDL_Surface*
 renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float fontSize,
               float scale, float marginX, float marginY, const BoxStyle& style,
               const std::vector<SdlTextColor>& colors = {},
-              std::vector<SDL_Rect>* lineRects = nullptr,
-              const std::function<int(const std::vector<SDL_Rect>&)>& minTextW = {})
+              const std::function<int(const std::vector<SDL_Rect>&)>& minTextW = {},
+              const std::vector<TextLabel>& labels = {})
 {
 	const auto em = fontSize * scale;
 	const auto padX = static_cast<int>(std::lround(em * style.padX));
@@ -1570,8 +1600,6 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 		rects.push_back({ left + padX, top + padY + lineH * static_cast<int>(x), lineW[x], lineH });
 	if (minTextW)
 		textW = std::max(textW, minTextW(rects));
-	if (lineRects)
-		*lineRects = std::move(rects);
 	const int textH = lineH * static_cast<int>(wide.size());
 	const int boxW = textW + 2 * padX;
 	const int boxH = textH + 2 * padY;
@@ -1622,6 +1650,10 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 				(void)TextOutW(dc, left + padX + tabX, y, after.c_str(),
 				               static_cast<int>(after.size()));
 		}
+		(void)SetTextAlign(dc, TA_RIGHT);
+		for (const auto& label : labels)
+			(void)TextOutW(dc, label.x, label.y - lineH / 2, label.text.c_str(),
+			               static_cast<int>(label.text.size()));
 		(void)GdiFlush();
 
 		surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_BGRA32);
@@ -1669,91 +1701,127 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 	return surface;
 }
 
-/* One bar per frame in g, newest on the right, ms from 0 to rangeMs; longer
- * times stop at the top. value gives a bar's segments bottom up as
- * (ms, colour, alpha) through add, and a mark at the top through mark. A line
- * at each refresh period. */
-template <typename Value>
-static void drawGraph(SDL_Surface* surface, const SDL_Rect& g, const SdlWindow::FrameStats& fs,
-                      int barW, float rangeMs, float periodMs, Value value)
+/* Where the graphs go in the stats overlay: one column of colW pixels per
+ * refresh, the newest on the right. */
+struct StatsGraphs
+{
+	SDL_Rect points; /* one refresh high, see SdlFrameColumns::centerMs() */
+	SDL_Rect stages; /* one refresh high */
+	int colW;
+	double periodMs;
+
+	/* The row in points for a frame ready ms before its refresh. */
+	[[nodiscard]] float row(double earlyMs) const
+	{
+		const auto early = (earlyMs - SdlFrameColumns::centerMs(periodMs)) / periodMs;
+		return static_cast<float>(points.y + points.h * (0.5 - early));
+	}
+};
+
+/* Two graphs with the same columns: when each frame was ready to draw against
+ * the refresh of its column, and its stage times, stacked. */
+static void drawStatsGraphs(SDL_Surface* surface, const StatsGraphs& g,
+                            const SdlWindow::FrameStats& fs)
 {
 	const auto put = [surface](int x, int y, Uint32 rgb, float a)
 	{
+		if ((x < 0) || (y < 0) || (x >= surface->w) || (y >= surface->h))
+			return;
 		auto p = static_cast<Uint8*>(surface->pixels) + 1ll * surface->pitch * y + 4ll * x;
 		for (int c = 0; c < 3; c++)
 			p[c] = static_cast<Uint8>(std::lround(static_cast<float>((rgb >> (8 * c)) & 0xff) * a +
 			                                      static_cast<float>(p[c]) * (1.0f - a)));
 		p[3] = static_cast<Uint8>(std::lround(255.0f * a + static_cast<float>(p[3]) * (1.0f - a)));
 	};
-	/* Pixel rows from the bottom for a time, at most the graph's height. */
-	const auto rows = [&g, rangeMs](float ms)
+	const auto fill = [&put](const SDL_Rect& r, Uint32 rgb, float a)
 	{
-		return std::clamp(static_cast<int>(std::lround(ms / rangeMs * static_cast<float>(g.h))),
-		                  0, g.h);
+		for (int y = r.y; y < r.y + r.h; y++)
+			for (int x = r.x; x < r.x + r.w; x++)
+				put(x, y, rgb, a);
+	};
+	/* A dot, or a ring of that radius. */
+	const auto dot = [&put](float cx, float cy, float radius, Uint32 rgb, bool ring)
+	{
+		const auto reach = static_cast<int>(std::ceil(radius)) + 1;
+		for (int y = -reach; y <= reach; y++)
+			for (int x = -reach; x <= reach; x++)
+			{
+				const auto px = std::floor(cx) + static_cast<float>(x);
+				const auto py = std::floor(cy) + static_cast<float>(y);
+				const auto d = std::hypot(px + 0.5f - cx, py + 0.5f - cy);
+				auto a = std::clamp(radius + 0.5f - d, 0.0f, 1.0f);
+				if (ring)
+					a = std::min(a, std::clamp(d - radius + 1.5f, 0.0f, 1.0f));
+				if (a > 0.0f)
+					put(static_cast<int>(px), static_cast<int>(py), rgb, a);
+			}
 	};
 
-	const auto fit = static_cast<size_t>(g.w / barW);
-	const auto count = std::min(fs.historyCount, fit);
-	for (size_t i = 0; i < count; i++)
+	const auto& p = g.points;
+	const auto refresh = static_cast<int>(std::lround(g.row(0.0)));
+	const auto target = static_cast<int>(std::lround(g.row(SdlFrameColumns::targetMs)));
+	fill({ p.x, refresh, p.w, p.y + p.h - refresh }, 0xffffff, 0.08f);
+	fill({ p.x, p.y, p.w, 1 }, 0xffffff, 0.2f);
+	fill({ p.x, refresh, p.w, 1 }, 0xffffff, 0.2f);
+	for (int x = 0; x + g.colW <= p.w; x += 2 * g.colW)
+		fill({ p.x + x, target, g.colW, 1 }, 0xffffff, 0.2f);
+	fill({ g.stages.x, g.stages.y, g.stages.w, 1 }, 0xffffff, 0.2f);
+
+	/* From the newest frame back. */
+	const auto radius = static_cast<float>(g.colW) * 0.42f;
+	int x = p.x + p.w - g.colW;
+	for (size_t i = 0; (i < fs.historyCount) && (x >= p.x); i++)
 	{
 		const auto& frame =
-		    fs.history[(fs.historyNext + fs.history.size() - count + i) % fs.history.size()];
-		const int x0 = g.x + g.w - static_cast<int>(count - i) * barW;
-		/* A gap between bars once they are wide enough. */
-		const int x1 = x0 + ((barW > 2) ? barW - 1 : barW);
+		    fs.history[(fs.historyNext + fs.history.size() - 1 - i) % fs.history.size()];
+		const auto& place = frame.place;
+		const auto cx = static_cast<float>(x) + static_cast<float>(g.colW) / 2.0f;
+
 		float sum = 0.0f;
-		const auto add = [&](float ms, Uint32 rgb, float a)
+		const auto rows = [&g](float ms)
 		{
-			const int from = rows(sum);
-			sum += ms;
-			for (int r = from; r < rows(sum); r++)
-				for (int x = x0; x < x1; x++)
-					put(x, g.y + g.h - 1 - r, rgb, a);
+			return std::clamp(static_cast<int>(std::lround(ms / g.periodMs * g.stages.h)), 0,
+			                  g.stages.h);
 		};
-		const auto mark = [&](Uint32 rgb)
+		for (size_t st = 0; st < SdlWindow::STAT_TOTAL; st++)
 		{
-			for (int r = 0; r < std::max(g.h / 16, 1); r++)
-				for (int x = x0; x < x1; x++)
-					put(x, g.y + r, rgb, 1.0f);
-		};
-		value(frame, add, mark);
-	}
-	for (int k = 1; static_cast<float>(k) * periodMs < rangeMs * 0.99f; k++)
-	{
-		const int r = std::max(rows(static_cast<float>(k) * periodMs), 1);
-		for (int x = g.x; x < g.x + g.w; x++)
-			put(x, g.y + g.h - r, 0xffffff, 0.35f);
+			const auto from = rows(sum);
+			sum += frame.ms[st];
+			const auto to = rows(sum);
+			fill({ x, g.stages.y + g.stages.h - to, g.colW - 1, to - from }, s_stageColors[st],
+			     1.0f);
+		}
+
+		/* This frame's refresh and the ones since the frame before. After a
+		 * pause a few columns stand for all of them. */
+		const auto columns = place.pause ? 4 : place.gap;
+		if (frame.placed)
+		{
+			for (int c = 0; c < (place.pause ? 1 : columns); c++)
+			{
+				const auto left = x - c * g.colW;
+				if (left < p.x)
+					break;
+				if ((c > 0) && (c <= place.missed))
+					fill({ left, p.y + 1, g.colW - 1, refresh - p.y - 1 }, s_lateColor, 0.35f);
+				fill({ left + g.colW / 2 - 1, refresh - 1, 2, 2 }, 0xffffff, 0.5f);
+			}
+			dot(cx, g.row(place.earlyMs), radius,
+			    frame.dropped           ? s_droppedColor
+			    : (place.earlyMs < 0.0) ? s_lateColor
+			    : frame.waited          ? s_waitedColor
+			                            : s_inTimeColor,
+			    frame.dropped);
+		}
+		x -= columns * g.colW;
 	}
 }
 
-/* Two graphs, one bar per frame: the stages stacked in their colours, in red
- * for a late frame, marked if frames were dropped before it, and below the
- * time since the frame before. Scaled to the
- * monitor's refresh period, so a steady frame rate looks the same at any
- * rate. A gap longer than the graph is idle and only a faint stub. */
-static void drawStatsGraphs(SDL_Surface* surface, const SDL_Rect& area,
-                            const SdlWindow::FrameStats& fs, int barW, int gap, float periodMs)
+/* Characters, not bytes, of UTF-8 text: what SdlTextColor counts. */
+static size_t textLength(const std::string& text)
 {
-	const int stagesH = (area.h - gap) * 2 / 3;
-	drawGraph(surface, { area.x, area.y, area.w, stagesH }, fs, barW, 2.0f * periodMs, periodMs,
-	          [](const SdlWindow::FrameStats::Sample& frame, const auto& add, const auto& mark)
-	          {
-		          for (size_t st = 0; st < SdlWindow::STAT_TOTAL; st++)
-			          add(frame.ms[st], frame.late ? s_lateColor : s_stageColors[st], 1.0f);
-		          if (frame.dropped)
-			          mark(s_droppedColor);
-	          });
-	const auto rangeMs = 3.0f * periodMs;
-	drawGraph(surface, { area.x, area.y + stagesH + gap, area.w, area.h - stagesH - gap }, fs, barW,
-	          rangeMs, periodMs,
-	          [rangeMs](const SdlWindow::FrameStats::Sample& frame, const auto& add, const auto&)
-	          {
-		          const auto rgb = frame.late ? s_lateColor : 0x938f99;
-		          if (frame.intervalMs > rangeMs)
-			          add(rangeMs / 8.0f, rgb, 0.3f);
-		          else
-			          add(frame.intervalMs, rgb, 1.0f);
-	          });
+	return static_cast<size_t>(
+	    std::count_if(text.begin(), text.end(), [](char c) { return (c & 0xc0) != 0x80; }));
 }
 #endif
 
@@ -1841,27 +1909,34 @@ std::function<SDL_Surface*()> SdlWindow::overlayJob()
 	auto lines = _statsText;
 	auto colors = _statsColors;
 	/* 60 Hz until the vblank thread has measured the monitor. */
-	const auto periodUs = vblank() ? _vblank->periodUs() : -1;
-	const auto periodMs = (periodUs > 0) ? static_cast<float>(periodUs) / 1000.0f : 1000.0f / 60.0f;
-	const bool withGraphs = _statsText.size() > STAT_COUNT;
-	if (withGraphs)
+	const auto measuredMs = refreshPeriodMs();
+	const auto periodMs = (measuredMs > 0.0) ? measuredMs : 1000.0 / 60.0;
+	const auto table = _statsTable;
+	/* The stage table is shorter than the graphs next to it. */
+	static constexpr size_t graphLines = 11;
+	if (table != 0)
 	{
+		lines.resize(std::max(lines.size(), table + graphLines));
 		char legend[200] = { 0 };
 		(void)SDL_snprintf(legend, sizeof(legend),
-		                   "graphs per frame: stage times (0-%.0f ms), time since the frame before "
-		                   "(0-%.0f ms, longer is idle)",
-		                   2.0 * periodMs, 3.0 * periodMs);
+		                   "top: when frames were ready, one column per refresh (%.0f Hz)   "
+		                   "bottom: stage times, 0-%.0f ms",
+		                   1000.0 / periodMs, periodMs);
 		lines.emplace_back(legend);
-		(void)SDL_snprintf(legend, sizeof(legend),
-		                   "lines at %.0f Hz, late in red, marked if frames were dropped before it",
-		                   1000.0 / periodMs);
-		lines.emplace_back(legend);
-		const auto red = lines.back().find("red");
-		const auto marked = lines.back().find("marked");
-		colors.push_back({ lines.size() - 1, red, red + 3, s_lateColor });
-		colors.push_back({ lines.size() - 1, marked, marked + 6, s_droppedColor });
+		std::string kinds;
+		for (const auto& [text, rgb] :
+		     { std::pair{ "\u25cf in time", s_inTimeColor },
+		       std::pair{ "\u25cf in time, but had to wait a refresh", s_waitedColor },
+		       std::pair{ "\u25cf late or missed", s_lateColor },
+		       std::pair{ "\u25cb dropped", s_droppedColor } })
+		{
+			const auto begin = textLength(kinds);
+			kinds += text;
+			colors.push_back({ lines.size(), begin, textLength(kinds), rgb });
+			kinds += "   ";
+		}
+		lines.push_back(kinds);
 	}
-	const auto statsLines = _statsText.size();
 	int winW = 0;
 	(void)SDL_GetWindowSizeInPixels(_window, &winW, nullptr);
 	FrameStats history;
@@ -1870,49 +1945,64 @@ std::function<SDL_Surface*()> SdlWindow::overlayJob()
 	history.historyCount = _frameStats.historyCount;
 
 	return [lines = std::move(lines), colors = std::move(colors), history = std::move(history),
-	        fontSize, scale, em, periodMs, withGraphs, statsLines, winW]() -> SDL_Surface*
+	        fontSize, scale, em, periodMs, table, winW]() -> SDL_Surface*
 	{
-		/* Right of the stage table, the last lines of _statsText, which is also
-		 * the graphs' legend. The card widens to fit all of the history, as far
-		 * as the window allows. */
-		const auto first = statsLines - STAT_COUNT - 1;
-		const auto gap = static_cast<int>(std::lround(em / 2.0f));
-		const auto barW = std::max(1, static_cast<int>(std::lround(em / 6.0f)));
-		int tableRight = 0;
-		int textRight = 0;
-		std::function<int(const std::vector<SDL_Rect>&)> widen;
-		if (withGraphs)
-			widen = [&](const std::vector<SDL_Rect>& rects)
+		/* Right of the stage table. The card widens to fit all of the history,
+		 * as far as the window allows. */
+		StatsGraphs graphs = {
+			{}, {}, std::max(4, static_cast<int>(std::lround(em / 3.0f))), periodMs
+		};
+		std::vector<TextLabel> labels;
+		std::function<int(const std::vector<SDL_Rect>&)> layout;
+		if (table != 0)
+			layout = [&](const std::vector<SDL_Rect>& rects)
 			{
+				const auto left = rects.front().x;
+				int textRight = 0;
+				int tableRight = 0;
 				for (size_t x = 0; x < rects.size(); x++)
 				{
-					textRight = std::max(textRight, rects[x].x + rects[x].w);
-					if ((x >= first) && (x < statsLines))
-						tableRight = std::max(tableRight, rects[x].x + rects[x].w);
+					const auto right = rects[x].x + rects[x].w;
+					textRight = std::max(textRight, right);
+					if ((x >= table) && (x < table + graphLines))
+						tableRight = std::max(tableRight, right);
 				}
-				const auto left = rects.empty() ? 0 : rects.front().x;
-				textRight = std::max(
-				    textRight,
-				    std::min(tableRight + 2 * gap + static_cast<int>(history.history.size()) * barW,
-				             winW - left));
+				const auto lineH = rects.front().h;
+				/* Room for the labels, which are at most 11 characters. */
+				const auto x0 = tableRight + static_cast<int>(std::lround(em * 7.5f));
+				const auto all = static_cast<int>(history.history.size()) * graphs.colW;
+				textRight = std::max(textRight, std::min(x0 + all, winW - left));
+				const auto w = std::max(0, textRight - x0) / graphs.colW * graphs.colW;
+				const auto y = rects[table].y + lineH / 2;
+				graphs.points = { x0, y, w, lineH * 6 };
+				graphs.stages = { x0, y + lineH * 7, w, lineH * 3 };
+
+				const auto x = x0 - static_cast<int>(std::lround(em / 2.0f));
+				const auto refresh = static_cast<int>(std::lround(graphs.row(0.0)));
+				const auto target =
+				    static_cast<int>(std::lround(graphs.row(SdlFrameColumns::targetMs)));
+				wchar_t text[32] = {};
+				(void)swprintf(text, std::size(text), L"%.0f ms early",
+				               SdlFrameColumns::centerMs(periodMs) + periodMs / 2.0);
+				labels.push_back({ text, x, y });
+				/* Below 40 Hz the two lines are too close for both. */
+				if ((refresh - target >= lineH * 3 / 4) && (target - y >= lineH * 3 / 4))
+				{
+					(void)swprintf(text, std::size(text), L"target %.0f ms",
+					               SdlFrameColumns::targetMs);
+					labels.push_back({ text, x, target });
+				}
+				labels.push_back({ L"refresh", x, refresh });
+				(void)swprintf(text, std::size(text), L"%.0f ms", periodMs);
+				labels.push_back({ text, x, graphs.stages.y });
+				labels.push_back({ L"stages", x, graphs.stages.y + graphs.stages.h });
 				return textRight - left;
 			};
-		std::vector<SDL_Rect> rects;
-		auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
-		    renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle, colors,
-		                  &rects, widen),
-		    SDL_DestroySurface);
-		if (!surface)
-			return nullptr;
-		if (withGraphs && (rects.size() == lines.size()))
-		{
-			const auto& top = rects[first];
-			const SDL_Rect graphs = { tableRight + 2 * gap, top.y, textRight - tableRight - 2 * gap,
-				                      top.h * static_cast<int>(STAT_COUNT + 1) };
-			if (graphs.w > 0)
-				drawStatsGraphs(surface.get(), graphs, history, barW, gap, periodMs);
-		}
-		return surface.release();
+		auto surface = renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle,
+		                             colors, layout, labels);
+		if (surface && (graphs.points.w > 0))
+			drawStatsGraphs(surface, graphs, history);
+		return surface;
 	};
 #else
 	return {};
@@ -1929,16 +2019,16 @@ void SdlWindow::syncStatsToggle()
 	/* Counted before the toggle, or not at all while off. */
 	_statsWindowStart = 0;
 	_statsFrames = 0;
-	_statsBlits = 0;
+	_statsUploads = 0;
 	_statsBytes = 0;
-	_statsUploads.fill({});
+	_statsUploadNs = 0;
 	_frameStats = {};
 	_frameUnshown = false;
-	_lastPresentNs = 0;
 	/* Something to show until the first numbers, half a second of frames
 	 * later; an idle desktop sends none. */
 	_statsText.clear();
 	_statsColors.clear();
+	_statsTable = 0;
 	if (on)
 		_statsText.emplace_back("stats: waiting for frames");
 #if defined(_WIN32)
@@ -1965,36 +2055,83 @@ bool SdlWindow::updateStats()
 	{
 		const auto secs = static_cast<double>(elapsed) / 1000000000.0;
 		const auto fps = static_cast<double>(_statsFrames) / secs;
-		const auto mbps = static_cast<double>(_statsBytes) / secs / (1024.0 * 1024.0);
-		const auto bpf = static_cast<double>(_statsBlits) /
-		                 static_cast<double>(std::max<Uint64>(_statsFrames, 1));
-
 		auto& fs = _frameStats;
 		const auto in = static_cast<double>(std::exchange(fs.framesIn, 0)) / secs;
 		int vsync = 0;
 		if (_renderer)
 			(void)SDL_GetRenderVSync(_renderer, &vsync);
-		const char* name = _presenter ? "presenter" : SDL_GetRendererName(_renderer);
 		if (_presenter)
 			vsync = s_vsync ? 1 : 0;
 
-		char buffer[160] = { 0 };
+		char buffer[200] = { 0 };
 		_statsText.clear();
 		_statsColors.clear();
-		(void)SDL_snprintf(buffer, sizeof(buffer),
-		                   "%5.1f fps (%5.1f in)  %7.2f MiB/s  %5.1f blits/frame  %dx%d  %s%s", fps,
-		                   in, mbps, bpf, _gdiTextureW, _gdiTextureH, name ? name : "?",
-		                   (vsync != 0) ? " vsync" : "");
-		_statsText.emplace_back(buffer);
+		bool shared = false; /* drawn from a texture the guest or its host also has */
+		std::string moved;   /* who moved the changed pixels */
 #if defined(_WIN32)
 		if (_presenter)
-			_statsText.push_back(std::string("swap chain ") + _presenter->colorSpaceName() +
-			                     ", frames " + _presenter->compositionMode());
+		{
+			using Path = SdlD3D11Presenter::UploadPath;
+			const char* path = "software surface, copied by the CPU";
+			moved = "upload";
+			switch (static_cast<Path>(_uploadPath))
+			{
+				case Path::section:
+					path = "shared memory, copied by the GPU";
+					break;
+				case Path::sectionCpu:
+					path = "shared memory, copied by the CPU";
+					break;
+				case Path::vail:
+					path = "d3d12 over VAIL, one GPU copy in the guest";
+					moved = "copied in the guest";
+					break;
+				case Path::vailCrossAdapter:
+					path = "d3d12 over VAIL, copied from the other GPU through system memory";
+					moved = "copied from the other GPU";
+					break;
+				case Path::host:
+					path = "wulkan, zero copy";
+					moved.clear();
+					break;
+				case Path::hostCrossAdapter:
+					path = "wulkan, copied from the other GPU through system memory";
+					moved = "copied from the other GPU";
+					break;
+				case Path::cpu:
+					break;
+			}
+			shared = _uploadPath >= static_cast<int>(Path::vail);
+			const bool direct = (_uploadPath == static_cast<int>(Path::vail)) ||
+			                    (_uploadPath == static_cast<int>(Path::host));
+			_statsColors.push_back({ 0, 0, 1, direct ? 0x66bb6aU : 0xffca28U });
+			_statsText.push_back(std::string("\u25cf ") + path);
+		}
 #endif
+		if (!_presenter)
+		{
+			const char* name = SDL_GetRendererName(_renderer);
+			_statsText.push_back(std::string("SDL renderer ") + (name ? name : "?"));
+			moved = "upload";
+			_statsUploads = _statsFrames;
+		}
+		(void)SDL_snprintf(buffer, sizeof(buffer), "%.1f fps (%.1f in)   %dx%d", fps, in,
+		                   _gdiTextureW, _gdiTextureH);
+		std::string mode = buffer;
+		if (const auto periodMs = refreshPeriodMs(); periodMs > 0.0)
+		{
+			(void)SDL_snprintf(buffer, sizeof(buffer), " at %.0f Hz", 1000.0 / periodMs);
+			mode += buffer;
+		}
+		mode += (vsync != 0) ? ", vsync" : ", no vsync";
+#if defined(_WIN32)
+		if (_presenter)
+			mode += std::string("   ") + _presenter->colorSpaceName() + ", " +
+			        _presenter->compositionMode();
+#endif
+		_statsText.push_back(mode);
 
-		/* Latency from the frame's arrival to its present, and how many frames
-		 * missed the first vblank after they arrived, and how many were
-		 * replaced by a newer one before they were shown. */
+		/* Latency from the frame's arrival to its present. */
 		const auto percentile = [](std::vector<float>& v, size_t p)
 		{
 			auto it = v.begin() + static_cast<std::ptrdiff_t>((v.size() - 1) * p / 100);
@@ -2015,33 +2152,41 @@ bool SdlWindow::updateStats()
 		}
 		else
 			latency += "  -";
-		if (fs.deadlineFrames > 0)
-		{
-			const auto begin = latency.size() + 4;
-			(void)SDL_snprintf(buffer, sizeof(buffer), "    late %llu of %llu (%.1f%%)",
-			                   static_cast<unsigned long long>(fs.lateFrames),
-			                   static_cast<unsigned long long>(fs.deadlineFrames),
-			                   100.0 * static_cast<double>(fs.lateFrames) /
-			                       static_cast<double>(fs.deadlineFrames));
-			latency += buffer;
-			_statsColors.push_back({ _statsText.size(), begin, begin + 4, s_lateColor });
-		}
-		else
-			latency += "    late: no vblank to check against";
-		{
-			const auto begin = latency.size() + 4;
-			(void)SDL_snprintf(buffer, sizeof(buffer), "    dropped %llu",
-			                   static_cast<unsigned long long>(fs.droppedFrames));
-			latency += buffer;
-			_statsColors.push_back({ _statsText.size(), begin, begin + 7, s_droppedColor });
-		}
 		_statsText.push_back(latency);
 		v.clear();
+
+		/* What became of the frames, see SdlFrameColumns, in the colours of the
+		 * graph. */
+		std::string fate;
+		const auto count = [&](const char* name, Uint32 rgb, Uint64 n, Uint64 of)
+		{
+			const auto begin = fate.size();
+			fate += name;
+			_statsColors.push_back({ _statsText.size(), begin, fate.size(), rgb });
+			(void)SDL_snprintf(buffer, sizeof(buffer), " %llu", static_cast<unsigned long long>(n));
+			fate += buffer;
+			if (of > 0)
+			{
+				(void)SDL_snprintf(buffer, sizeof(buffer), " of %llu (%.1f%%)",
+				                   static_cast<unsigned long long>(of),
+				                   100.0 * static_cast<double>(n) / static_cast<double>(of));
+				fate += buffer;
+			}
+			fate += "    ";
+		};
+		if (fs.deadlineFrames > 0)
+			count("late", s_lateColor, fs.lateFrames, fs.deadlineFrames);
+		else
+			fate += "late: no vblank to check against    ";
+		if (_presenter)
+			count("waited", s_waitedColor, fs.waitedFrames, _statsFrames);
+		count("dropped", s_droppedColor, fs.droppedFrames, 0);
+		_statsText.push_back(fate);
 
 		/* How evenly frames arrive: the median time between them, and how far
 		 * apart the 10th and 90th percentile are. */
 		auto& arrivals = fs.arrivalMs;
-		std::string arrival = "arrival interval ms";
+		std::string arrival = "arrival ms";
 		if (!arrivals.empty())
 		{
 			const auto p10 = percentile(arrivals, 10);
@@ -2057,42 +2202,63 @@ bool SdlWindow::updateStats()
 		arrivals.clear();
 		fs.lateFrames = 0;
 		fs.deadlineFrames = 0;
+		fs.waitedFrames = 0;
 		fs.droppedFrames = 0;
 
-		/* Per upload path, to compare them on the same content: run once with
-		 * and once with -sdl-zero-copy. */
-		static const std::array<const char*, 3> paths = { "cpu copy ", "zero copy", "vail     " };
-		for (size_t x = 0; x < _statsUploads.size(); x++)
+		/* How much changed, and what moving it took. */
+		if ((_statsUploads > 0) && (_statsBytes > 0))
 		{
-			const auto& path = _statsUploads[x];
-			if (path.count == 0)
-				continue;
-			const auto n = static_cast<double>(path.count);
-			const auto mib = static_cast<double>(path.bytes) / (1024.0 * 1024.0);
-			(void)SDL_snprintf(buffer, sizeof(buffer),
-			                   "upload %s: busy %.3f ms/upload  %.3f ms/MiB  %.2f MiB/upload",
-			                   paths[x], static_cast<double>(path.busyNS) / n / 1e6,
-			                   static_cast<double>(path.busyNS) / 1e6 / mib, mib / n);
+			const auto n = static_cast<double>(_statsUploads);
+			const auto mib = static_cast<double>(_statsBytes) / (1024.0 * 1024.0);
+			(void)SDL_snprintf(buffer, sizeof(buffer), "changed %.1f%% of the screen per frame",
+			                   100.0 * static_cast<double>(_statsBytes) /
+			                       (n * 4.0 * _gdiTextureW * _gdiTextureH));
+			_statsText.emplace_back(buffer);
+			if (!moved.empty())
+			{
+				(void)SDL_snprintf(buffer, sizeof(buffer), "%s %.2f MiB/frame, %.0f MiB/s",
+				                   moved.c_str(), mib / n, mib / secs);
+				std::string line = buffer;
+				if (!shared)
+				{
+					(void)SDL_snprintf(buffer, sizeof(buffer), "    %.2f ms/MiB",
+					                   static_cast<double>(_statsUploadNs) / 1e6 / mib);
+					line += buffer;
+				}
+				_statsText.push_back(line);
+			}
+		}
+		if (shared && (fs.ack.count > 0))
+		{
+			(void)SDL_snprintf(
+			    buffer, sizeof(buffer), "texture given back after %.2f ms avg, %.2f max",
+			    static_cast<double>(fs.ack.sum) / static_cast<double>(fs.ack.count) / 1e6,
+			    static_cast<double>(fs.ack.max) / 1e6);
 			_statsText.emplace_back(buffer);
 		}
-		_statsUploads.fill({});
+		fs.ack = {};
 
 		/* avg/max in ms per stage, one per line and last: the presenter
 		 * draws the graphs next to it. */
-		static const std::array<const char*, STAT_COUNT> names = {
-			"wait", "lock", "upload", "render", "ack", "swapwait", "composite", "present", "total"
-		};
-		(void)SDL_snprintf(buffer, sizeof(buffer), "%-9s %7s %7s", "ms", "avg", "max");
+		const std::array<const char*, STAT_COUNT> names = { "wait",   shared ? "switch" : "upload",
+		                                                    "render", "refresh wait",
+		                                                    "draw",   "present",
+		                                                    "total" };
+		(void)SDL_snprintf(buffer, sizeof(buffer), "%-12s %7s %7s", "ms", "avg", "max");
+		_statsText.emplace_back();
+		_statsTable = _statsText.size();
 		_statsText.emplace_back(buffer);
 		for (size_t x = 0; x < fs.stages.size(); x++)
 		{
+			if (x == (_presenter ? STAT_RENDER : STAT_SWAPWAIT))
+				continue;
 			const auto& stage = fs.stages[x];
 			_statsColors.push_back(
 			    { _statsText.size(), 0, SDL_strlen(names[x]), s_stageColors[x] });
 			const auto avg = (stage.count > 0) ? static_cast<double>(stage.sum) /
 			                                         static_cast<double>(stage.count) / 1e6
 			                                   : 0.0;
-			(void)SDL_snprintf(buffer, sizeof(buffer), "%-9s %7.2f %7.2f", names[x], avg,
+			(void)SDL_snprintf(buffer, sizeof(buffer), "%-12s %7.2f %7.2f", names[x], avg,
 			                   static_cast<double>(stage.max) / 1e6);
 			_statsText.emplace_back(buffer);
 		}
@@ -2108,8 +2274,9 @@ bool SdlWindow::updateStats()
 
 		_statsWindowStart = now;
 		_statsFrames = 0;
-		_statsBlits = 0;
+		_statsUploads = 0;
 		_statsBytes = 0;
+		_statsUploadNs = 0;
 		changed = true;
 	}
 	return changed;
@@ -2249,7 +2416,7 @@ void SdlWindow::updateSurface(const SdlOverlay* overlay)
 		addStat(STAT_PRESENT, now - presentStart);
 		if (_frameStats.frameQueuedAt != 0)
 			addStat(STAT_TOTAL, now - _frameStats.frameQueuedAt);
-		commitFrameStats(frameInterval(now), -1);
+		commitFrameStats();
 	}
 }
 
