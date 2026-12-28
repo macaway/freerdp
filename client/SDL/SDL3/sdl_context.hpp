@@ -494,6 +494,9 @@ class SdlContext
 		UINT64 vailBufferId = 0;
 		UINT32 vailColorspace = 0; /* its colour tag */
 		UINT32 vailEotf = 0;
+		/* A VAIL present was not shown, and its damage is lost: the next upload
+		 * takes the whole buffer. */
+		bool damageLost = false;
 	};
 
 	/* A VAIL texture's NT handle, kept open while the guest may use it. None

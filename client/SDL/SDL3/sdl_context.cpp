@@ -1271,9 +1271,11 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 		{
 			if (target->dirty.empty())
 				return true;
-			sharedRects = target->dirty;
+			if (!target->damageLost)
+				sharedRects = target->dirty;
 		}
 		target->dirty.clear();
+		target->damageLost = false;
 
 		_gfxRedirDrawnAt = GetTickCount64();
 		_gfxRedirDrawCount++;
@@ -3406,6 +3408,7 @@ void SdlContext::vailDropTarget(GfxRedirTarget& target, UINT32 status)
 	target.pending.erase(target.pending.begin(), vailPresents);
 	target.vail = false;
 	target.dirty.clear();
+	target.damageLost = true;
 }
 
 bool SdlContext::drawToWindows(const std::vector<SDL_Rect>& rects)
