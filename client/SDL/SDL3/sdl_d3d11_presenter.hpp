@@ -142,6 +142,10 @@ class SdlD3D11Presenter
 	void setSdrWhite(float nits);
 	/* Show PQ frames in an sRGB swap chain, tone mapped by the shader. */
 	void setToneMap(bool enable);
+#if defined(__APPLE__)
+	/* One refresh of the monitor, 0 if unknown or without vsync. */
+	void setRefreshPeriod(double ms);
+#endif
 
 	/* For the stats overlay: the swap chain's colour space, and how Windows
 	 * showed the frames since the last call (composed by DWM, or scanned

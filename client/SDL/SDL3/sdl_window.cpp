@@ -1148,6 +1148,9 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 	_presenter->setDamage(damage);
 	_presenter->setSdrWhite(_sdrWhite);
 	_presenter->setToneMap(_toneMap);
+#if defined(__APPLE__)
+	_presenter->setRefreshPeriod(s_vsync ? refreshPeriodMs() : 0.0);
+#endif
 	if (!_presenter->draw())
 		return;
 	const auto presentStart = SDL_GetTicksNS();

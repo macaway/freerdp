@@ -125,13 +125,19 @@ fragment float4 overlayMain(VSOut in [[stage_in]], texture2d<float> tex [[textur
 )";
 
 	/* Frames handed to the window server that are not on the screen yet: the
-	 * one it shows next, and the one after that. */
+	 * one it shows next, and the one after that. After a busy GPU, macOS may
+	 * take a refresh longer for windows, for minutes: that takes a third. */
 	constexpr LONG framesInFlight = 2;
+	constexpr LONG framesInFlightSlow = 3;
+
+	/* How long before a refresh a frame that waited for its slot is handed
+	 * over. Enough for the copy. */
+	constexpr double leadMs = 4.0;
 
 	/* Outlives the presenter in the handlers of its last frames. */
 	struct Sync
 	{
-		HANDLE slots = CreateSemaphoreA(nullptr, framesInFlight, framesInFlight, nullptr);
+		HANDLE slots = CreateSemaphoreA(nullptr, framesInFlight, framesInFlightSlow, nullptr);
 		HANDLE drawn = CreateEventA(nullptr, FALSE, FALSE, nullptr);
 		std::atomic<Uint64> completed = 0; /* draws the GPU is done with */
 
@@ -140,6 +146,57 @@ fragment float4 overlayMain(VSOut in [[stage_in]], texture2d<float> tex [[textur
 		double toScreen = 0.0; /* seconds from present() to the screen, summed up */
 		unsigned shown = 0;
 		unsigned notShown = 0;
+
+		LONG count = framesInFlight;  /* of slots, free or not */
+		LONG wanted = framesInFlight;
+		double since = 0.0; /* when wanted changed */
+		unsigned slow = 0;  /* frames in a row that took two refreshes */
+		bool fast = true;   /* a frame took one refresh since then */
+		double retry = 1.0; /* seconds until the next try without the third slot */
+
+		void release()
+		{
+			std::scoped_lock guard(lock);
+			if (count > wanted)
+				count--;
+			else
+				(void)ReleaseSemaphore(slots, 1, nullptr);
+		}
+
+		/* Takes the third slot while frames need two refreshes. It tries without
+		 * after 1 s, then less and less often: with it, frames can also be slow
+		 * because they queue. A few slow frames after fast ones are only a
+		 * hiccup. The lock is held. */
+		void adapt(double start, double presented, double period)
+		{
+			if (wanted == framesInFlightSlow)
+			{
+				if (presented - since < retry)
+					return;
+				wanted = framesInFlight;
+				since = presented;
+				slow = 0;
+				fast = false;
+			}
+			if (start < since)
+				return;
+			if (presented - start <= 1.9 * period)
+			{
+				slow = 0;
+				fast = true;
+				return;
+			}
+			if (++slow < (fast ? 30 : 4))
+				return;
+			retry = fast ? 1.0 : std::min(2.0 * retry, 16.0);
+			wanted = framesInFlightSlow;
+			since = presented;
+			if (count < wanted)
+			{
+				count++;
+				(void)ReleaseSemaphore(slots, 1, nullptr);
+			}
+		}
 
 		Sync() = default;
 		Sync(const Sync&) = delete;
@@ -223,6 +280,7 @@ struct SdlD3D11Presenter::Impl
 	bool pq = false;
 	bool toneMap = false;
 	float sdrWhite = 80.0f;
+	double periodMs = 0.0;
 	/* What the layer is set to. */
 	bool layerPq = false;
 
@@ -320,7 +378,7 @@ bool SdlD3D11Presenter::Impl::init(SDL_Window* window, bool vsync)
 	layer.framebufferOnly = YES;
 	layer.opaque = YES;
 	layer.displaySyncEnabled = vsync;
-	layer.maximumDrawableCount = framesInFlight + 1;
+	layer.maximumDrawableCount = framesInFlightSlow;
 	setLayerPq(false);
 
 	NSError* error = nil;
@@ -625,6 +683,11 @@ void SdlD3D11Presenter::setToneMap(bool enable)
 	_impl->toneMap = enable;
 }
 
+void SdlD3D11Presenter::setRefreshPeriod(double ms)
+{
+	_impl->periodMs = ms;
+}
+
 const char* SdlD3D11Presenter::colorSpaceName() const
 {
 	if (_impl->layerPq)
@@ -721,7 +784,7 @@ bool SdlD3D11Presenter::draw()
 		if (!_impl->drawable)
 		{
 			/* The slot was not used. */
-			(void)ReleaseSemaphore(_impl->sync->slots, 1, nullptr);
+			_impl->sync->release();
 			_impl->redraw = true;
 			return false;
 		}
@@ -759,16 +822,21 @@ bool SdlD3D11Presenter::present()
 	@autoreleasepool
 	{
 		auto sync = _impl->sync;
-		/* The slot is free once the frame is on the screen. The frames of a
-		 * hidden window or a sleeping screen never are: a timer frees theirs. */
+		/* The slot is free shortly before the first refresh after the frame got
+		 * on the screen. If it were free at once, a frame that waited for it
+		 * would queue behind the one for that refresh, and so would all after
+		 * it: each a refresh late. Now a newer frame can still replace it. The
+		 * frames of a hidden window or a sleeping screen never get on the
+		 * screen: a timer frees theirs. */
 		auto freed = std::make_shared<std::atomic<bool>>(false);
 		const auto release = [sync, freed]
 		{
 			if (!freed->exchange(true))
-				(void)ReleaseSemaphore(sync->slots, 1, nullptr);
+				sync->release();
 		};
 
 		const auto start = CACurrentMediaTime();
+		const auto period = _impl->periodMs / 1000.0;
 		[_impl->drawable addPresentedHandler:^(id<MTLDrawable> shown) {
 		  {
 			  std::scoped_lock lock(sync->lock);
@@ -779,14 +847,25 @@ bool SdlD3D11Presenter::present()
 			  }
 			  sync->toScreen += shown.presentedTime - start;
 			  sync->shown++;
+			  if (period > 0.0)
+				  sync->adapt(start, shown.presentedTime, period);
 		  }
-		  release();
+		  const auto left = shown.presentedTime + period - leadMs / 1000.0 - CACurrentMediaTime();
+		  if (left <= 0.0)
+		  {
+			  release();
+			  return;
+		  }
+		  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(left * NSEC_PER_SEC)),
+		                 dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+			                 release();
+		                 });
 		}];
 		const auto number = ++_impl->draws;
 		[_impl->commands addCompletedHandler:^(id<MTLCommandBuffer>) {
 		  sync->completed = number;
 		  (void)SetEvent(sync->drawn);
-		  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC),
+		  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
 		                 dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
 			                 release();
 		                 });
