@@ -19,7 +19,7 @@
 
 #include <cstdint>
 
-#include <windows.h>
+#include <winpr/wtypes.h>
 
 #include <freerdp/channels/wwdisplay.h>
 
@@ -28,5 +28,6 @@
 [[nodiscard]] uint32_t sdl_win32_refresh_rate_mhz(HWND hwnd);
 
 /* What Windows reports about the HDR state of the monitor @hwnd is on, as
- * WWDISPLAY_PDU_HDR_INFO carries it. false if the monitor has no DXGI output. */
+ * WWDISPLAY_PDU_HDR_INFO carries it. false if the monitor has no DXGI output.
+ * On macOS, @hwnd is the NSWindow. */
 [[nodiscard]] bool sdl_win32_hdr_info(HWND hwnd, WWDISPLAY_HDR_INFO* info);

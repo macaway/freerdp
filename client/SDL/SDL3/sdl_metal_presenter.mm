@@ -17,7 +17,7 @@
 
 /* SdlD3D11Presenter with Metal. The images of wulkan-host are IOSurfaces,
  * which are drawn from as they are. What only Windows has is missing: shared
- * memory sections, VAIL, HDR and the loss of the device. */
+ * memory sections, VAIL and the loss of the device. */
 
 #include "sdl_d3d11_presenter.hpp"
 #include "sdl_window.hpp"
@@ -45,7 +45,7 @@
 
 namespace
 {
-	/* The shaders of sdl_d3d11_presenter.cpp, without its colour spaces. */
+	/* The shaders of sdl_d3d11_presenter.cpp. */
 	const char shaderSource[] = R"(
 #include <metal_stdlib>
 using namespace metal;
@@ -67,12 +67,44 @@ fragment float4 frameMain(VSOut in [[stage_in]], texture2d<float> tex [[texture(
   return float4(tex.sample(smp, in.uv).rgb, 1);
 }
 
+/* A PQ frame on an SDR screen: AgX tone mapping with white at 203 nits. */
+fragment float4 toneMapMain(VSOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+  const float3x3 inset(float3(0.856627, 0.137319, 0.111898), float3(0.095121, 0.761242, 0.076799),
+                       float3(0.048252, 0.101439, 0.811302));
+  const float3x3 outset(float3(1.127101, -0.141330, -0.141330),
+                        float3(-0.110607, 1.157824, -0.110607),
+                        float3(-0.016494, -0.016494, 1.251936));
+  const float3x3 bt2020to709(float3(1.6605, -0.1246, -0.0182), float3(-0.5876, 1.1329, -0.1006),
+                             float3(-0.0728, -0.0083, 1.1187));
+  float3 v = pow(tex.sample(smp, in.uv).rgb, 1 / 78.84375);
+  v = pow(max(v - 0.8359375, 0) / (18.8515625 - 18.6875 * v), 1 / 0.1593017578125);
+  v = inset * (v * 10000 / 203);
+  v = saturate((log2(max(v, 1e-10)) + 12.47393) / (4.026069 + 12.47393));
+  v = (((((15.5 * v - 40.14) * v + 31.96) * v - 6.868) * v + 0.4298) * v + 0.1191) * v - 0.00232;
+  v = saturate(bt2020to709 * pow(max(outset * v, 0), 2.2));
+  return float4(select(1.055 * pow(v, 1 / 2.4) - 0.055, v * 12.92, v <= 0.0031308), 1);
+}
+
 struct OverlayParams {
   float4 box;
   float4 color;
   float2 size;
   float alpha, boxAlpha, shadowAlpha, radius, blur, drop;
+  float pqWhite;
 };
+
+/* The overlays are sRGB. In a PQ frame, their white is at pqWhite nits. */
+float4 toPq(float4 c, float white) {
+  if (white <= 0 || c.a <= 0)
+    return c;
+  const float3x3 bt709to2020(float3(0.6274, 0.0691, 0.0164), float3(0.3293, 0.9195, 0.0880),
+                             float3(0.0433, 0.0114, 0.8956));
+  float3 v = saturate(c.rgb / c.a);
+  v = bt709to2020 * select(pow((v + 0.055) / 1.055, 2.4), v / 12.92, v <= 0.04045);
+  float3 y = pow(max(v * white / 10000, 0), 0.1593017578125);
+  v = pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
+  return float4(v * c.a, c.a);
+}
 
 float boxDistance(constant OverlayParams& o, float2 p) {
   float2 q = abs(p - o.box.xy - o.box.zw / 2) - (o.box.zw / 2 - o.radius);
@@ -88,7 +120,7 @@ fragment float4 overlayMain(VSOut in [[stage_in]], texture2d<float> tex [[textur
   float shadow = o.shadowAlpha * s * s * (3 - 2 * s);
   float4 under = float4(o.color.rgb * b, b + shadow * (1 - b));
   float4 t = tex.sample(smp, in.uv);
-  return (t + (1 - t.a) * under) * o.alpha;
+  return toPq((t + (1 - t.a) * under) * o.alpha, o.pqWhite);
 }
 )";
 
@@ -171,6 +203,7 @@ struct SdlD3D11Presenter::Impl
 	id<MTLDevice> device = nil;
 	id<MTLCommandQueue> queue = nil;
 	id<MTLRenderPipelineState> framePipeline = nil;
+	id<MTLRenderPipelineState> toneMapPipeline = nil;
 	id<MTLRenderPipelineState> overlayPipeline = nil;
 	std::shared_ptr<Sync> sync = std::make_shared<Sync>();
 
@@ -185,7 +218,13 @@ struct SdlD3D11Presenter::Impl
 	id<MTLTexture> shown = nil;
 	std::map<Uint64, id<MTLTexture>> shared;
 	bool redraw = false;
-	bool warnedTag = false;
+
+	/* Of the frame shown next, see setColorTag() and setToneMap(). */
+	bool pq = false;
+	bool toneMap = false;
+	float sdrWhite = 80.0f;
+	/* What the layer is set to. */
+	bool layerPq = false;
 
 	SDL_Point offset{ 0, 0 };
 	SDL_FPoint scale{ 1.0f, 1.0f };
@@ -202,8 +241,10 @@ struct SdlD3D11Presenter::Impl
 		float radius = 0.0f;
 		float blur = 1.0f;
 		float drop = 0.0f;
+		float pqWhite = 0.0f;
+		std::array<float, 3> pad = {};
 	};
-	static_assert(sizeof(OverlayParams) == 64);
+	static_assert(sizeof(OverlayParams) == 80);
 	struct Overlay
 	{
 		id<MTLTexture> texture = nil;
@@ -233,6 +274,7 @@ struct SdlD3D11Presenter::Impl
 	id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString* fragment, bool blend);
 	id<MTLTexture> makeTexture(MTLPixelFormat format, int w, int h);
 	bool setOverlay(Overlay& target, SDL_Surface* surface);
+	void setLayerPq(bool enable);
 	void drawOverlays(id<MTLRenderCommandEncoder> encoder, int w, int h);
 };
 
@@ -273,14 +315,13 @@ bool SdlD3D11Presenter::Impl::init(SDL_Window* window, bool vsync)
 		return false;
 
 	layer.device = device;
-	layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+	/* 10 bits, for the precision of 10-bit and HDR frames. */
+	layer.pixelFormat = MTLPixelFormatBGR10A2Unorm;
 	layer.framebufferOnly = YES;
 	layer.opaque = YES;
 	layer.displaySyncEnabled = vsync;
 	layer.maximumDrawableCount = framesInFlight + 1;
-	auto space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-	layer.colorspace = space;
-	CGColorSpaceRelease(space);
+	setLayerPq(false);
 
 	NSError* error = nil;
 	auto library = [device newLibraryWithSource:@(shaderSource) options:nil error:&error];
@@ -291,6 +332,7 @@ bool SdlD3D11Presenter::Impl::init(SDL_Window* window, bool vsync)
 		return false;
 	}
 	framePipeline = pipeline(library, @"frameMain", false);
+	toneMapPipeline = pipeline(library, @"toneMapMain", false);
 	overlayPipeline = pipeline(library, @"overlayMain", true);
 
 	damageTexture = makeTexture(MTLPixelFormatBGRA8Unorm, 1, 1);
@@ -299,7 +341,23 @@ bool SdlD3D11Presenter::Impl::init(SDL_Window* window, bool vsync)
 	                 mipmapLevel:0
 	                   withBytes:&magenta
 	                 bytesPerRow:4];
-	return framePipeline && overlayPipeline && damageTexture;
+	return framePipeline && toneMapPipeline && overlayPipeline && damageTexture;
+}
+
+void SdlD3D11Presenter::Impl::setLayerPq(bool enable)
+{
+	layerPq = enable;
+	auto space =
+	    CGColorSpaceCreateWithName(enable ? kCGColorSpaceITUR_2100_PQ : kCGColorSpaceSRGB);
+	layer.colorspace = space;
+	CGColorSpaceRelease(space);
+	layer.wantsExtendedDynamicRangeContent = enable;
+	/* The guest's SDR white gets as bright as the Mac's. macOS maps what is
+	 * brighter than the screen can show. */
+	layer.EDRMetadata = enable ? [CAEDRMetadata HDR10MetadataWithMinLuminance:0.0f
+	                                                             maxLuminance:10000.0f
+	                                                       opticalOutputScale:sdrWhite]
+	                           : nil;
 }
 
 id<MTLTexture> SdlD3D11Presenter::Impl::makeTexture(MTLPixelFormat format, int w, int h)
@@ -413,7 +471,8 @@ bool SdlD3D11Presenter::uploadShared(Uint64 sharedId, const std::vector<SDL_Rect
 				return false;
 			auto desc = [MTLTextureDescriptor
 			    texture2DDescriptorWithPixelFormat:(IOSurfaceGetPixelFormat(surface) == 'l10r')
-			                                           ? MTLPixelFormatBGR10A2Unorm
+			                                           ? MTLPixelFormatRGB10A2Unorm /* as the
+			                                                                           host */
 			                                           : MTLPixelFormatBGRA8Unorm
 			                                 width:IOSurfaceGetWidth(surface)
 			                                height:IOSurfaceGetHeight(surface)
@@ -550,26 +609,27 @@ bool SdlD3D11Presenter::takeRedrawRequest()
 	return redraw;
 }
 
-/* The guest only sends other colours to a viewer that reported an HDR screen. */
-void SdlD3D11Presenter::setColorTag(Uint32 colorspace, Uint32 eotf)
+/* EOTF 2 is PQ. */
+void SdlD3D11Presenter::setColorTag(Uint32, Uint32 eotf)
 {
-	if (((colorspace != 9) && (eotf != 2)) || _impl->warnedTag)
-		return;
-	_impl->warnedTag = true;
-	SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "metal presenter: frames in HDR are shown as sRGB");
+	_impl->pq = (eotf == 2);
 }
 
-void SdlD3D11Presenter::setSdrWhite(float)
+void SdlD3D11Presenter::setSdrWhite(float nits)
 {
+	_impl->sdrWhite = nits;
 }
 
-void SdlD3D11Presenter::setToneMap(bool)
+void SdlD3D11Presenter::setToneMap(bool enable)
 {
+	_impl->toneMap = enable;
 }
 
 const char* SdlD3D11Presenter::colorSpaceName() const
 {
-	return "sRGB";
+	if (_impl->layerPq)
+		return "PQ";
+	return _impl->pq ? "PQ tone mapped to sRGB" : "sRGB";
 }
 
 std::string SdlD3D11Presenter::compositionMode()
@@ -592,10 +652,11 @@ std::string SdlD3D11Presenter::compositionMode()
 void SdlD3D11Presenter::Impl::drawOverlays(id<MTLRenderCommandEncoder> encoder, int w, int h)
 {
 	[encoder setRenderPipelineState:overlayPipeline];
-	const auto draw = [encoder](id<MTLTexture> texture, OverlayParams params, float x, float y,
+	const auto draw = [this, encoder](id<MTLTexture> texture, OverlayParams params, float x, float y,
 	                            float width, float height, float alpha)
 	{
 		params.alpha = alpha;
+		params.pqWhite = layerPq ? sdrWhite : 0.0f;
 		[encoder setViewport:MTLViewport{ x, y, width, height, 0.0, 1.0 }];
 		[encoder setFragmentTexture:texture atIndex:0];
 		[encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];
@@ -654,6 +715,8 @@ bool SdlD3D11Presenter::draw()
 {
 	@autoreleasepool
 	{
+		if (const auto pq = _impl->pq && !_impl->toneMap; pq != _impl->layerPq)
+			_impl->setLayerPq(pq);
 		_impl->drawable = [_impl->layer nextDrawable];
 		if (!_impl->drawable)
 		{
@@ -679,7 +742,8 @@ bool SdlD3D11Presenter::draw()
 			                                  static_cast<double>(frame.width) * _impl->scale.x,
 			                                  static_cast<double>(frame.height) * _impl->scale.y,
 			                                  0.0, 1.0 }];
-			[encoder setRenderPipelineState:_impl->framePipeline];
+			[encoder setRenderPipelineState:(_impl->pq && _impl->toneMap) ? _impl->toneMapPipeline
+			                                                              : _impl->framePipeline];
 			[encoder setFragmentTexture:frame atIndex:0];
 			[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 		}

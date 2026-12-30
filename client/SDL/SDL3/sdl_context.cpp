@@ -137,7 +137,7 @@ SdlContext::SdlContext(rdpContext* context)
 	                  nullptr, -1, nullptr,
 	                  "Offer HDR to the server while the monitor has HDR on (auto), always, and "
 	                  "tone map its frames to SDR while the monitor has HDR off (always) or in any "
-	                  "case (tonemap), or never (off) (Windows, needs the presenter and "
+	                  "case (tonemap), or never (off) (needs the presenter and "
 	                  "weaselwayd)" });
 	_args.push_back({ sdl_touchpad_gestures, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse,
 	                  nullptr, -1, nullptr,

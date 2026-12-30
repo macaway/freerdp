@@ -29,7 +29,7 @@
 #include "sdl_input.hpp"
 #include "sdl_context.hpp"
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 #include "sdl_win32_refresh_rate.hpp"
 #endif
 
@@ -363,7 +363,7 @@ void sdlDispContext::initRefreshRate(WwDisplayClientContext* ww)
 	                         { static_cast<sdlDispContext*>(self)->updateRefreshRate(); }, this,
 	                         false))
 		WLog_WARN(TAG, "cannot query the refresh rate: %s", SDL_GetError());
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 	if (!_hdrTimer)
 		_hdrTimer = SDL_AddTimer(1000, sdlDispContext::OnHdrTimer, this);
 #endif
@@ -412,7 +412,7 @@ void sdlDispContext::updateHdrInfo()
 void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
                                    [[maybe_unused]] SdlWindow& window)
 {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 	/* A window on the edge between two screens would switch back and forth. */
 	if (auto it = _moved.find(window.id()); it != _moved.end())
 	{
@@ -421,8 +421,13 @@ void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
 		_moved.erase(it);
 	}
 
-	auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
-	    SDL_GetWindowProperties(window.window()), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+	auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window.window()),
+#if defined(_WIN32)
+	                                                     SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+#else
+	                                                     SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
+#endif
+	                                                     nullptr));
 	WWDISPLAY_HDR_INFO info = {};
 	if (!hwnd || !sdl_win32_hdr_info(hwnd, &info))
 		return;

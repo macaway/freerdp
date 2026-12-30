@@ -60,8 +60,7 @@
  * destructor it is meant to be driven by one render thread.
  *
  * On macOS, sdl_metal_presenter.mm implements the class with Metal. create()
- * takes the SDL_Window there, only UploadPath::cpu and host exist, and HDR is
- * missing.
+ * takes the SDL_Window there, and only UploadPath::cpu and host exist.
  */
 class SdlD3D11Presenter
 {

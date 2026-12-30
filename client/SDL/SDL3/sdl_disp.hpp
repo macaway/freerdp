@@ -101,7 +101,7 @@ class sdlDispContext
 	SDL_TimerID _timer = 0;
 	unsigned _timer_retries = 0;
 	std::vector<DISPLAY_CONTROL_MONITOR_LAYOUT> _last_sent_layout;
-	/* Polls the HDR state: Windows sends no event when it changes. */
+	/* Polls the HDR state: the systems send no event when it changes. */
 	SDL_TimerID _hdrTimer = 0;
 	/* When each window last moved, in SDL ticks. */
 	std::map<SDL_WindowID, Uint64> _moved;
