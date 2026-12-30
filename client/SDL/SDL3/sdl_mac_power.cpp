@@ -37,7 +37,7 @@ static void hold(CFStringRef type, IOPMAssertionID& id, bool want)
 		return;
 	}
 	const auto rc = IOPMAssertionCreateWithName(
-	    type, kIOPMAssertionLevelOn, CFSTR("The Weaselway desktop asks to stay awake"), &id);
+	    type, kIOPMAssertionLevelOn, CFSTR("The Macaway desktop asks to stay awake"), &id);
 	if (rc != kIOReturnSuccess)
 	{
 		WLog_WARN(TAG, "IOPMAssertionCreateWithName: 0x%08x", static_cast<unsigned>(rc));
