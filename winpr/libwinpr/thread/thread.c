@@ -86,6 +86,9 @@
 #ifndef _WIN32
 
 #include <pthread.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 #include <winpr/crt.h>
 #include <winpr/platform.h>
 
@@ -508,6 +511,10 @@ static void* thread_launcher(void* arg)
 	WINPR_THREAD* thread = (WINPR_THREAD*)arg;
 	LPTHREAD_START_ROUTINE fkt = nullptr;
 
+#if defined(__APPLE__)
+	/* Channel threads take part in every frame, see SdlContext::renderThreadMain(). */
+	(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	if (!thread)
 	{
 		WLog_ERR(TAG, "Called with invalid argument %p", arg);

@@ -21,6 +21,9 @@
 #include <array>
 #include <cmath>
 #include <cfloat>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 #include "sdl_context.hpp"
 #include "sdl_config.hpp"
@@ -1153,6 +1156,10 @@ int SdlContext::sdl_client_thread_run(std::string& error_msg)
  * after the connection ends. */
 DWORD SdlContext::rdpThreadRun(SdlContext* sdl)
 {
+#if defined(__APPLE__)
+	/* One class above the vCPUs of a local VM: busy ones must not delay a frame. */
+	(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	WINPR_ASSERT(sdl);
 
 	std::string error_msg;
@@ -2631,6 +2638,10 @@ void SdlContext::stopRenderThread()
 
 void SdlContext::renderThreadMain()
 {
+#if defined(__APPLE__)
+	/* One class above the vCPUs of a local VM: busy ones must not delay a frame. */
+	(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 #if defined(WITH_GPU_PRESENTER)
 	std::vector<HANDLE> handles;
 	std::vector<SdlWindow*> waiting;
