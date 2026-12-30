@@ -79,6 +79,9 @@
 #include "sdl_win32_edge_push.hpp"
 #include "sdl_win32_touchpad.hpp"
 #endif
+#if defined(__APPLE__)
+#include "sdl_mac_input.hpp"
+#endif
 #include "sdl_utils.hpp"
 
 #if defined(_WIN32)
@@ -232,6 +235,9 @@ static bool SDLCALL sdl_win32_message_hook(void* userdata, MSG* msg)
 
 				if (!sdl->handleEvent(windowEvent))
 					throw ErrorMsg{ -1, windowEvent.type, "sdl->handleEvent" };
+#if defined(__APPLE__)
+				sdl::mac::updateTouchpad();
+#endif
 
 				switch (windowEvent.type)
 				{
@@ -799,6 +805,13 @@ int main(int argc, char* argv[])
 		return -1;
 #endif
 
+#if defined(__APPLE__)
+	/* The fingers move the server's pointer, so clicks must not come with a position of ours. */
+	if (sdl->touchpadRaw() &&
+	    !freerdp_settings_set_bool(settings, FreeRDP_MouseUseRelativeMove, TRUE))
+		return -1;
+#endif
+
 	/* /mouse:relative grabs the mouse in relative mode. The cursor stays visible, held where the
 	 * server puts its pointer, and the server says where with pointer position updates, which
 	 * the client ignores without GrabMouse. */
@@ -837,6 +850,19 @@ int main(int argc, char* argv[])
 	 * off on the server with every sync. Start with it on, the server LEDs take over from there. */
 	SDL_SetModState(SDL_GetModState() | SDL_KMOD_NUM);
 	sdl::utils::removeMenuShortcuts();
+	if (sdl::utils::isCocoaDriver())
+	{
+		sdl::mac::useRawMouseMotion();
+		if (sdl->touchpadGestures())
+		{
+			/* Without the touch channel the fingers would become mouse clicks. */
+			if (!sdl::mac::forwardTouchpad(sdl->touchpadRaw()))
+				WLog_Print(sdl->getWLog(), WLOG_WARN,
+				           "raw touchpad forwarding unavailable on this system");
+			else if (!freerdp_settings_set_bool(settings, FreeRDP_MultiTouchInput, TRUE))
+				return -1;
+		}
+	}
 #endif
 
 	/* Redirect SDL log messages to wLog */

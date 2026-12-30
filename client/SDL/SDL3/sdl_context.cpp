@@ -141,7 +141,8 @@ SdlContext::SdlContext(rdpContext* context)
 	                  "weaselwayd)" });
 	_args.push_back({ sdl_touchpad_gestures, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse,
 	                  nullptr, -1, nullptr,
-	                  "Forward 3+ finger touchpad gestures as touch input (Windows)" });
+	                  "Forward 3+ finger touchpad gestures as touch input (Windows, macOS in "
+	                  "full screen)" });
 	_args.push_back({ sdl_windows, COMMAND_LINE_VALUE_REQUIRED, "<count>", nullptr, nullptr, -1,
 	                  nullptr,
 	                  "Show the desktop as <count> monitors side by side, each in a window of "
@@ -149,7 +150,7 @@ SdlContext::SdlContext(rdpContext* context)
 	_args.push_back({ sdl_touchpad_raw, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr,
 	                  -1, nullptr,
 	                  "Forward every touchpad contact as touch input, for the server to move "
-	                  "its pointer with (Windows)" });
+	                  "its pointer with (Windows, macOS with /mouse:relative)" });
 	_args.push_back({ sdl_draw_cursor, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr,
 	                  -1, nullptr,
 	                  "Draw the remote cursor where the server's cursor plane is, instead of "
