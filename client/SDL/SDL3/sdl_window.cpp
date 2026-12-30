@@ -33,8 +33,9 @@
 #include "sdl_utils.hpp"
 #include "sdl_overlay.hpp"
 
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 #include "sdl_d3d11_presenter.hpp"
+#include "sdl_text_canvas.hpp"
 #include "sdl_win32_vblank.hpp"
 #else
 /* Never created, but the window holds pointers to them. */
@@ -157,16 +158,20 @@ SdlWindow::SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect&
 	SDL_SetHint(SDL_HINT_APP_NAME, "");
 	std::ignore = SDL_SyncWindow(_window);
 
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (presenter && presenterEnabled())
 	{
+#if defined(_WIN32)
 		auto hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(_window),
 		                                   SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+#else
+		auto hwnd = _window;
+#endif
 		_presenter = SdlD3D11Presenter::create(hwnd, vsync(), zeroCopyEnabled());
 		if (!_presenter)
 		{
 			SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,
-			            "Direct3D 11 presenter unavailable, using the SDL renderer");
+			            "Presenter unavailable, using the SDL renderer");
 			setPresenter(false);
 		}
 	}
@@ -500,7 +505,7 @@ bool SdlWindow::drawRect(SDL_Surface* surface, SDL_Point offset, const SDL_Rect&
 void* SdlWindow::createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,
                               Sint32 luidHigh)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_presenter)
 		return _presenter->createShared(id, w, h, fourcc, luidLow, luidHigh);
 #endif
@@ -512,7 +517,7 @@ bool SdlWindow::drawShared(Uint64 id, int w, int h, SDL_Point offset, const SDL_
 {
 	if (!_presenter)
 		return false;
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	_presenter->setColorTag(colorspace, eotf);
 #else
 	WINPR_UNUSED(colorspace);
@@ -523,7 +528,7 @@ bool SdlWindow::drawShared(Uint64 id, int w, int h, SDL_Point offset, const SDL_
 
 void SdlWindow::dropShared(Uint64 id)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_presenter)
 		_presenter->dropShared(id);
 #endif
@@ -533,7 +538,7 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, in
                                 SDL_Point offset, const SDL_FPoint& scale,
                                 const std::vector<SDL_Rect>& rects)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	_presenter->setMapping(offset, scale);
 
 	const auto start = SDL_GetTicksNS();
@@ -602,7 +607,7 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, in
 
 void SdlWindow::markPresentPending([[maybe_unused]] Uint64 now)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (!_presentPending)
 	{
 		_presentPendingSince = now;
@@ -990,7 +995,7 @@ static std::atomic<bool> s_showStats{ false }; /* the hotkey toggles it */
 static float s_statsScale = 2.0f;
 static const float s_statsLineHeight = static_cast<float>(SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE) + 2.0f;
 static bool s_vsync = true;
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 static bool s_presenter = true;
 #else
 static bool s_presenter = false;
@@ -1021,7 +1026,7 @@ bool SdlWindow::vsync()
 
 void SdlWindow::setPresenter(bool enable)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	s_presenter = enable;
 #else
 	(void)enable;
@@ -1060,7 +1065,7 @@ bool SdlWindow::hasPresenter() const
 
 void* SdlWindow::presentHandle() const
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_presenter)
 		return _presenter->waitHandle();
 #endif
@@ -1069,7 +1074,7 @@ void* SdlWindow::presentHandle() const
 
 bool SdlWindow::copyPending() const
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_presenter)
 		return _presenter->copyPending();
 #endif
@@ -1078,7 +1083,7 @@ bool SdlWindow::copyPending() const
 
 void* SdlWindow::copyHandle() const
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_presenter)
 		return _presenter->copyHandle();
 #endif
@@ -1102,7 +1107,7 @@ void SdlWindow::presentSlot()
 
 void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	const auto drawStart = SDL_GetTicksNS();
 
 	/* Only a cursor moved: no frame for the stats or the server's timing. */
@@ -1177,7 +1182,7 @@ void SdlWindow::setPresentTimingChannel(WwDisplayClientContext* ww)
  * twice a second. Without vsync there is no vblank to line up with. */
 void SdlWindow::recordPresentTiming()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	auto ww = s_presentTiming.load();
 	if (!ww || !s_vsync || !vblank())
 		return;
@@ -1229,11 +1234,17 @@ void SdlWindow::recordPresentTiming()
 
 SdlWin32VBlank* SdlWindow::vblank()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (!_vblank)
 	{
-		auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
-		    SDL_GetWindowProperties(_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+		const auto props = SDL_GetWindowProperties(_window);
+#if defined(_WIN32)
+		auto hwnd = static_cast<HWND>(
+		    SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+#else
+		auto hwnd =
+		    SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+#endif
 		if (hwnd)
 			_vblank = std::make_unique<SdlWin32VBlank>(hwnd);
 	}
@@ -1243,7 +1254,7 @@ SdlWin32VBlank* SdlWindow::vblank()
 
 double SdlWindow::refreshPeriodMs()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (const auto us = vblank() ? _vblank->periodUs() : -1; us > 0)
 		return us / 1000.0;
 #endif
@@ -1275,7 +1286,7 @@ void SdlWindow::setCursorPosition(SDL_Point pos, bool visible, Uint64 deadlineNs
 
 void SdlWindow::cursorPresent([[maybe_unused]] Uint64 nowNs, [[maybe_unused]] Uint64& nextNs)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	std::unique_lock lock(_cursorLock);
 	if (!_presenter || !_cursor.changed)
 		return;
@@ -1302,7 +1313,7 @@ bool SdlWindow::setToneMap(bool enable)
 
 bool SdlWindow::takeRedrawRequest()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_presenter && _presenter->takeRedrawRequest())
 	{
 		/* It lost the notification and the cursor with its device. */
@@ -1419,7 +1430,7 @@ void SdlWindow::commitFrameStats()
 void SdlWindow::addFrameSample(FrameStats::Sample sample, [[maybe_unused]] Uint64 readyNs)
 {
 	auto& fs = _frameStats;
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	const auto periodMs = s_vsync ? refreshPeriodMs() : 0.0;
 	if (periodMs > 0.0)
 	{
@@ -1506,7 +1517,7 @@ SDL_FRect SdlWindow::statsBox() const
 		     static_cast<float>(_statsText.size()) * s_statsLineHeight + 6.0f };
 }
 
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 /* A Material surface: colours 0xRRGGBB, sizes in multiples of the font
  * size. */
 struct BoxStyle
@@ -1535,13 +1546,12 @@ struct TextLabel
  * premultiplied BGRA32. The surface holds only the text; the presenter draws
  * the box and shadow under it from the SDL_D3D11_OVERLAY_* properties. The
  * box starts marginX/marginY from the top left, or further if the shadow
- * needs the room. Sizes are in points, times scale. GDI draws the text
- * because SDL only has its 8px debug font. colors tints parts of lines (ASCII
+ * needs the room. Sizes are in points, times scale. colors tints parts of lines (ASCII
  * only, not after a tab). The box is as wide as the longest line. minTextW gets
  * where each line's text goes and returns a width the box has to have at
  * least, for the caller to draw next to the text; it may also fill labels. */
 static SDL_Surface*
-renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float fontSize,
+renderTextBox(const std::vector<std::string>& lines, bool monospace, float fontSize,
               float scale, float marginX, float marginY, const BoxStyle& style,
               const std::vector<SdlTextColor>& colors = {},
               const std::function<int(const std::vector<SDL_Rect>&)>& minTextW = {},
@@ -1560,34 +1570,17 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 
 	std::vector<std::wstring> wide;
 	for (const auto& line : lines)
-	{
-		const auto len =
-		    MultiByteToWideChar(CP_UTF8, 0, line.data(), static_cast<int>(line.size()), nullptr, 0);
-		auto& w = wide.emplace_back(static_cast<size_t>(std::max(len, 0)), L'\0');
-		(void)MultiByteToWideChar(CP_UTF8, 0, line.data(), static_cast<int>(line.size()), w.data(),
-		                          len);
-	}
+		wide.push_back(SdlTextCanvas::wide(line));
 
-	auto dc = CreateCompatibleDC(nullptr);
-	if (!dc)
-		return nullptr;
-	/* Grayscale antialiasing: ClearType's colour fringes need an opaque
-	 * background to look right. */
-	auto font = CreateFontW(-static_cast<int>(std::lround(em)), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
-	                        FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-	                        ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
-	auto oldFont = SelectObject(dc, font);
+	SdlTextCanvas canvas(static_cast<int>(std::lround(em)), monospace);
 	/* A tab lines up what follows it on all lines, like a table's second
 	 * column, one em right of the longest text before a tab. */
 	int tabX = 0;
 	for (const auto& line : wide)
 	{
-		SIZE size = {};
 		if (const auto tab = line.find(L'\t'); tab != std::wstring::npos)
-		{
-			(void)GetTextExtentPoint32W(dc, line.c_str(), static_cast<int>(tab), &size);
-			tabX = std::max(tabX, static_cast<int>(size.cx + std::lround(em)));
-		}
+			tabX = std::max(tabX, canvas.size(std::wstring_view(line).substr(0, tab)).x +
+			                          static_cast<int>(std::lround(em)));
 	}
 	const auto split = [](const std::wstring& line)
 	{
@@ -1600,16 +1593,14 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 	std::vector<int> lineW;
 	for (const auto& line : wide)
 	{
-		SIZE size = {};
 		const auto tab = line.find(L'\t');
 		const auto from = (tab == std::wstring::npos) ? 0 : tab + 1;
-		(void)GetTextExtentPoint32W(dc, line.c_str() + from, static_cast<int>(line.size() - from),
-		                            &size);
+		auto size = canvas.size(std::wstring_view(line).substr(from));
 		if (tab != std::wstring::npos)
-			size.cx += tabX;
-		lineW.push_back(static_cast<int>(size.cx));
-		textW = std::max(textW, static_cast<int>(size.cx));
-		lineH = std::max(lineH, static_cast<int>(size.cy));
+			size.x += tabX;
+		lineW.push_back(size.x);
+		textW = std::max(textW, size.x);
+		lineH = std::max(lineH, size.y);
 	}
 	std::vector<SDL_Rect> rects;
 	for (size_t x = 0; x < lineW.size(); x++)
@@ -1632,54 +1623,34 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 	{
 		if ((c.line >= wide.size()) || (c.begin > c.end) || (c.end > wide[c.line].size()))
 			continue;
-		SIZE a = {};
-		SIZE b = {};
-		(void)GetTextExtentPoint32W(dc, wide[c.line].c_str(), static_cast<int>(c.begin), &a);
-		(void)GetTextExtentPoint32W(dc, wide[c.line].c_str(), static_cast<int>(c.end), &b);
+		const std::wstring_view line = wide[c.line];
+		const auto a = canvas.size(line.substr(0, c.begin));
+		const auto b = canvas.size(line.substr(0, c.end));
 		const int y = top + padY + lineH * static_cast<int>(c.line);
-		tints.push_back({ left + padX + static_cast<int>(a.cx),
-		                  left + padX + static_cast<int>(b.cx), y, y + lineH, c.rgb });
+		tints.push_back({ left + padX + a.x, left + padX + b.x, y, y + lineH, c.rgb });
 	}
 
-	BITMAPINFO info = {};
-	info.bmiHeader.biSize = sizeof(info.bmiHeader);
-	info.bmiHeader.biWidth = w;
-	info.bmiHeader.biHeight = -h; /* top down */
-	info.bmiHeader.biPlanes = 1;
-	info.bmiHeader.biBitCount = 32;
-	info.bmiHeader.biCompression = BI_RGB;
-	void* bits = nullptr;
-	auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
 	SDL_Surface* surface = nullptr;
-	if (bitmap && bits)
+	if (canvas.create(w, h))
 	{
-		auto oldBitmap = SelectObject(dc, bitmap);
-		/* White on the black DIB: any channel is the text's coverage. */
-		(void)SetTextColor(dc, RGB(0xff, 0xff, 0xff));
-		(void)SetBkMode(dc, TRANSPARENT);
 		for (size_t x = 0; x < wide.size(); x++)
 		{
 			const auto y = top + padY + lineH * static_cast<int>(x);
 			const auto [before, after] = split(wide[x]);
-			(void)TextOutW(dc, left + padX, y, before.c_str(), static_cast<int>(before.size()));
+			canvas.draw(left + padX, y, before);
 			if (!after.empty())
-				(void)TextOutW(dc, left + padX + tabX, y, after.c_str(),
-				               static_cast<int>(after.size()));
+				canvas.draw(left + padX + tabX, y, after);
 		}
-		(void)SetTextAlign(dc, TA_RIGHT);
 		for (const auto& label : labels)
-			(void)TextOutW(dc, label.x, label.y - lineH / 2, label.text.c_str(),
-			               static_cast<int>(label.text.size()));
-		(void)GdiFlush();
+			canvas.draw(label.x, label.y - lineH / 2, label.text, true);
 
 		surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_BGRA32);
 		for (int y = 0; surface && (y < h); y++)
 		{
-			const auto src = static_cast<const Uint8*>(bits) + 4ll * w * y;
 			auto dst = static_cast<Uint8*>(surface->pixels) + 1ll * surface->pitch * y;
 			for (int x = 0; x < w; x++)
 			{
-				const Uint32 ink = src[4 * x + 1];
+				const Uint32 ink = canvas.ink(x, y);
 				Uint32 rgb = style.text;
 				if (ink != 0)
 					for (const auto& t : tints)
@@ -1705,15 +1676,8 @@ renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float 
 			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_SHADOW_BLUR, blur);
 			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_SHADOW_DROP, drop);
 		}
-		(void)SelectObject(dc, oldBitmap);
 	}
 
-	(void)SelectObject(dc, oldFont);
-	if (bitmap)
-		(void)DeleteObject(bitmap);
-	if (font)
-		(void)DeleteObject(font);
-	(void)DeleteDC(dc);
 	return surface;
 }
 
@@ -1848,7 +1812,7 @@ bool SdlWindow::setNotification([[maybe_unused]] const std::string& text,
                                 [[maybe_unused]] float fontSize, [[maybe_unused]] bool bottom,
                                 [[maybe_unused]] Uint32 color)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (!_presenter || ((text == _notificationText) && (color == _notificationColor)))
 		return false;
 	_notificationText = text;
@@ -1865,7 +1829,7 @@ bool SdlWindow::setNotification([[maybe_unused]] const std::string& text,
 		}
 		auto style = s_snackbarStyle;
 		style.surface = color;
-		surface = renderTextBox(lines, L"Segoe UI", fontSize, SDL_GetWindowDisplayScale(_window),
+		surface = renderTextBox(lines, false, fontSize, SDL_GetWindowDisplayScale(_window),
 		                        0.0f, 16.0f, style);
 	}
 
@@ -1881,7 +1845,7 @@ bool SdlWindow::setNotification([[maybe_unused]] const std::string& text,
 
 void SdlWindow::updatePresenterOverlay([[maybe_unused]] bool wait)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	auto job = overlayJob();
 	if (!job)
 		return;
@@ -1900,7 +1864,7 @@ void SdlWindow::updatePresenterOverlay([[maybe_unused]] bool wait)
 
 void SdlWindow::applyOverlay()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (!_overlayWorker)
 		return;
 	auto surface = _overlayWorker->take();
@@ -1912,7 +1876,7 @@ void SdlWindow::applyOverlay()
 
 std::function<SDL_Surface*()> SdlWindow::overlayJob()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_statsText.empty())
 		return {};
 
@@ -2014,7 +1978,7 @@ std::function<SDL_Surface*()> SdlWindow::overlayJob()
 				labels.push_back({ L"stages", x, graphs.stages.y + graphs.stages.h });
 				return textRight - left;
 			};
-		auto surface = renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle,
+		auto surface = renderTextBox(lines, true, fontSize, scale, 8.0f, 8.0f, s_cardStyle,
 		                             colors, layout, labels);
 		if (surface && (graphs.points.w > 0))
 			drawStatsGraphs(surface, graphs, history);
@@ -2047,7 +2011,7 @@ void SdlWindow::syncStatsToggle()
 	_statsTable = 0;
 	if (on)
 		_statsText.emplace_back("stats: waiting for frames");
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_overlayWorker)
 		SDL_DestroySurface(_overlayWorker->take());
 	if (_presenter && on)
@@ -2084,7 +2048,7 @@ bool SdlWindow::updateStats()
 		_statsColors.clear();
 		bool shared = false; /* drawn from a texture the guest or its host also has */
 		std::string moved;   /* who moved the changed pixels */
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 		if (_presenter)
 		{
 			using Path = SdlD3D11Presenter::UploadPath;
@@ -2140,7 +2104,7 @@ bool SdlWindow::updateStats()
 			mode += buffer;
 		}
 		mode += (vsync != 0) ? ", vsync" : ", no vsync";
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 		if (_presenter)
 			mode += std::string("   ") + _presenter->colorSpaceName() + ", " +
 			        _presenter->compositionMode();

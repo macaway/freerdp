@@ -19,6 +19,12 @@
  */
 #pragma once
 
+/* The windows have a presenter of our own: Direct3D 11 on Windows, Metal on
+ * macOS. */
+#if defined(_WIN32) || defined(__APPLE__)
+#define WITH_GPU_PRESENTER
+#endif
+
 #include <array>
 #include <atomic>
 #include <functional>
@@ -80,8 +86,8 @@ class SdlWindow
 	[[nodiscard]] SDL_Window* window() const;
 	[[nodiscard]] SDL_Renderer* renderer() const;
 
-	/* /sdl-presenter (Windows, on by default): draw with our own Direct3D 11
-	 * device instead of an SDL_Renderer. Process wide, set before any window
+	/* /sdl-presenter (Windows and macOS, on by default): draw with our own
+	 * Direct3D 11 or Metal device instead of an SDL_Renderer. Process wide, set before any window
 	 * exists; turned off again if a window can't set it up. A window drawing
 	 * this way must only be drawn to from the context's render thread. */
 	static void setPresenter(bool enable);

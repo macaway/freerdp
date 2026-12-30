@@ -46,9 +46,11 @@
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/client/monitor.h>
 
+#if defined(WITH_GPU_PRESENTER)
+#include "sdl_d3d11_presenter.hpp"
+#endif
 #if defined(_WIN32)
 #include "sdl_win32_touchpad.hpp"
-#include "sdl_d3d11_presenter.hpp"
 #include "sdl_win32_vail.hpp"
 #endif
 
@@ -121,8 +123,8 @@ SdlContext::SdlContext(rdpContext* context)
 	                  nullptr, -1, nullptr, "Disconnect and exit after this many seconds" });
 	_args.push_back({ sdl_presenter, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
 	                  nullptr,
-	                  "Draw with a Direct3D 11 presenter on its own thread (Windows), "
-	                  "-sdl-presenter for the SDL renderer" });
+	                  "Draw with a Direct3D 11 (Windows) or Metal (macOS) presenter on its own "
+	                  "thread, -sdl-presenter for the SDL renderer" });
 	_args.push_back({ sdl_zero_copy, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
 	                  nullptr,
 	                  "Presenter copies gfxredir frames on the GPU with Direct3D 12 (Windows), "
@@ -2555,7 +2557,7 @@ bool SdlContext::usesRenderThread() const
 
 void SdlContext::requestRedraw()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	_renderRedraw = true;
 	if (_renderWake)
 		(void)SetEvent(_renderWake);
@@ -2564,7 +2566,7 @@ void SdlContext::requestRedraw()
 
 void SdlContext::startRenderThread()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_renderThread.joinable() || _windows.empty())
 		return;
 	for (const auto& window : _windows)
@@ -2592,7 +2594,7 @@ void SdlContext::startRenderThread()
 
 void SdlContext::stopRenderThread()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (!_renderThread.joinable())
 		return;
 	/* Updates queued from here on go to the SDL thread again, which may draw
@@ -2606,7 +2608,7 @@ void SdlContext::stopRenderThread()
 
 void SdlContext::renderThreadMain()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	std::vector<HANDLE> handles;
 	std::vector<SdlWindow*> waiting;
 	/* Uploads happened whose superseded gfxredir buffers are not acked yet,
@@ -3056,10 +3058,13 @@ void SdlContext::gfxRedirDropPool(UINT64 poolId)
 void SdlContext::vailOpen(WwDisplayClientContext* ww)
 {
 	WINPR_ASSERT(ww);
-#if defined(_WIN32)
-	if (!_vailWanted || !desktopPresenter() || !SdlWindow::zeroCopyEnabled() ||
-	    !sdl_win32_vail_available())
+#if defined(WITH_GPU_PRESENTER)
+	if (!_vailWanted || !desktopPresenter() || !SdlWindow::zeroCopyEnabled())
 		return;
+#if defined(_WIN32)
+	if (!sdl_win32_vail_available())
+		return;
+#endif
 
 	ww->custom = this;
 	ww->VailTarget = [](WwDisplayClientContext* context, UINT16 monitor, UINT32 generation,
@@ -3101,8 +3106,8 @@ void SdlContext::cursorOpen(WwDisplayClientContext* ww)
 	if (!desktopPresenter())
 	{
 		WLog_Print(getWLog(), WLOG_WARN,
-		           "/sdl-draw-cursor needs the Direct3D 11 presenter, not RemoteApp; "
-		           "Windows shows the cursor");
+		           "/sdl-draw-cursor needs the presenter, not RemoteApp; "
+		           "the system shows the cursor");
 		return;
 	}
 
@@ -3129,7 +3134,7 @@ bool SdlContext::setDrawCursor(bool on)
 {
 	if (on == _drawCursor)
 		return true;
-	WLog_Print(getWLog(), WLOG_INFO, on ? "drawing the cursor" : "Windows shows the cursor");
+	WLog_Print(getWLog(), WLOG_INFO, on ? "drawing the cursor" : "the system shows the cursor");
 	if (!on)
 		setDrawnCursorImage(nullptr, {});
 	_drawCursor = on;
@@ -3183,7 +3188,7 @@ void SdlContext::cursorPosition(UINT16 monitor, INT32 x, INT32 y, UINT32 flags)
 
 void SdlContext::wakeRenderThread()
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	if (_renderWake)
 		(void)SetEvent(_renderWake);
 #endif
@@ -3677,7 +3682,7 @@ int64_t SdlContext::monitorId(uint32_t index) const
 
 bool SdlContext::pushUpdate(std::vector<SDL_Rect>&& rects)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	/* The render thread takes it from here; no event for the SDL thread. */
 	if (_renderActive)
 	{
@@ -3874,7 +3879,7 @@ void SdlContext::hideNotification(Uint32 serial)
 
 void SdlContext::notifyUploadPath(int path)
 {
-#if defined(_WIN32)
+#if defined(WITH_GPU_PRESENTER)
 	/* Every window reports its own change; tell the user once. */
 	if (path == _uploadPath)
 		return;
@@ -3894,7 +3899,7 @@ void SdlContext::notifyUploadPath(int path)
 			text = "GPU sharing over VAIL,\ncopied from the other GPU through system memory";
 			break;
 		case Path::host:
-			text = "wulkan: zero copy from the Windows Vulkan driver";
+			text = "wulkan: zero copy from the host's Vulkan driver";
 			color = 0x1e5c2b;
 			break;
 		case Path::hostCrossAdapter:

@@ -1,0 +1,736 @@
+/**
+ * FreeRDP: A Remote Desktop Protocol Implementation
+ * SDL Client, the presenter on macOS
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* SdlD3D11Presenter with Metal. The images of wulkan-host are IOSurfaces,
+ * which are drawn from as they are. What only Windows has is missing: shared
+ * memory sections, VAIL, HDR and the loss of the device. */
+
+#include "sdl_d3d11_presenter.hpp"
+#include "sdl_window.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#import <IOSurface/IOSurface.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <SDL3/SDL_metal.h>
+#include <winpr/synch.h>
+#include <winpr/handle.h>
+
+namespace
+{
+	/* The shaders of sdl_d3d11_presenter.cpp, without its colour spaces. */
+	const char shaderSource[] = R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct VSOut { float4 pos [[position]]; float2 uv; };
+
+/* One triangle covering the viewport. */
+vertex VSOut vertexMain(uint id [[vertex_id]]) {
+  VSOut o;
+  o.uv = float2((id << 1) & 2, id & 2);
+  o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  return o;
+}
+
+constexpr sampler smp(filter::linear, address::clamp_to_edge);
+
+/* Alpha is forced: the X in BGRX is not guaranteed to be 0xff. */
+fragment float4 frameMain(VSOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+  return float4(tex.sample(smp, in.uv).rgb, 1);
+}
+
+struct OverlayParams {
+  float4 box;
+  float4 color;
+  float2 size;
+  float alpha, boxAlpha, shadowAlpha, radius, blur, drop;
+};
+
+float boxDistance(constant OverlayParams& o, float2 p) {
+  float2 q = abs(p - o.box.xy - o.box.zw / 2) - (o.box.zw / 2 - o.radius);
+  return length(max(q, 0)) + min(max(q.x, q.y), 0.0) - o.radius;
+}
+
+/* The texture over a rounded box over its shadow, all premultiplied. */
+fragment float4 overlayMain(VSOut in [[stage_in]], texture2d<float> tex [[texture(0)]],
+                            constant OverlayParams& o [[buffer(0)]]) {
+  float2 p = in.uv * o.size;
+  float b = saturate(0.5 - boxDistance(o, p)) * o.boxAlpha;
+  float s = saturate(0.5 - boxDistance(o, p - float2(0, o.drop)) / o.blur);
+  float shadow = o.shadowAlpha * s * s * (3 - 2 * s);
+  float4 under = float4(o.color.rgb * b, b + shadow * (1 - b));
+  float4 t = tex.sample(smp, in.uv);
+  return (t + (1 - t.a) * under) * o.alpha;
+}
+)";
+
+	/* Frames handed to the window server that are not on the screen yet: the
+	 * one it shows next, and the one after that. */
+	constexpr LONG framesInFlight = 2;
+
+	/* Outlives the presenter in the handlers of its last frames. */
+	struct Sync
+	{
+		HANDLE slots = CreateSemaphoreA(nullptr, framesInFlight, framesInFlight, nullptr);
+		HANDLE drawn = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+		std::atomic<Uint64> completed = 0; /* draws the GPU is done with */
+
+		std::mutex lock;
+		/* Since the last compositionMode(). */
+		double toScreen = 0.0; /* seconds from present() to the screen, summed up */
+		unsigned shown = 0;
+		unsigned notShown = 0;
+
+		Sync() = default;
+		Sync(const Sync&) = delete;
+		Sync& operator=(const Sync&) = delete;
+		~Sync()
+		{
+			CloseHandle(slots);
+			CloseHandle(drawn);
+		}
+	};
+
+	MTLPixelFormat textureFormat(SDL_PixelFormat format)
+	{
+		switch (format)
+		{
+			case SDL_PIXELFORMAT_BGRA32:
+			case SDL_PIXELFORMAT_BGRX32:
+				return MTLPixelFormatBGRA8Unorm;
+			case SDL_PIXELFORMAT_RGBA32:
+			case SDL_PIXELFORMAT_RGBX32:
+				return MTLPixelFormatRGBA8Unorm;
+			default:
+				return MTLPixelFormatInvalid;
+		}
+	}
+
+	/* Asks wulkan-host for the IOSurface of the guest's resource id. */
+	IOSurfaceRef openSurface(Uint32 id)
+	{
+		sockaddr_un addr = {};
+		addr.sun_family = AF_UNIX;
+		const auto path = getenv("WULKAN_SURFACES");
+		(void)snprintf(addr.sun_path, sizeof(addr.sun_path), "%s",
+		               path ? path : "wulkan-surfaces.sock");
+
+		const auto fd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (fd < 0)
+			return nullptr;
+		/* A host that hangs must not hang the window. */
+		const timeval timeout = { 1, 0 };
+		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+		uint32_t surface = 0;
+		const bool ok = (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) &&
+		                (write(fd, &id, sizeof(id)) == sizeof(id)) &&
+		                (recv(fd, &surface, sizeof(surface), MSG_WAITALL) == sizeof(surface));
+		if (!ok)
+			SDL_LogError(SDL_LOG_CATEGORY_RENDER, "metal presenter: no answer from %s: %s",
+			             addr.sun_path, strerror(errno));
+		close(fd);
+		if (ok && (surface == 0))
+			SDL_LogError(SDL_LOG_CATEGORY_RENDER, "metal presenter: wulkan-host has no image %u",
+			             id);
+		return (surface != 0) ? IOSurfaceLookup(surface) : nullptr;
+	}
+} // namespace
+
+struct SdlD3D11Presenter::Impl
+{
+	SDL_MetalView view = nullptr;
+	CAMetalLayer* layer = nil;
+	id<MTLDevice> device = nil;
+	id<MTLCommandQueue> queue = nil;
+	id<MTLRenderPipelineState> framePipeline = nil;
+	id<MTLRenderPipelineState> overlayPipeline = nil;
+	std::shared_ptr<Sync> sync = std::make_shared<Sync>();
+
+	/* Between draw() and present(). */
+	id<CAMetalDrawable> drawable = nil;
+	id<MTLCommandBuffer> commands = nil;
+	Uint64 draws = 0;     /* handed to the GPU */
+	Uint64 copyValue = 0; /* draws once the texture shown before is not read any more */
+
+	/* The desktop: the texture of upload(), or one of shared. nil is black. */
+	id<MTLTexture> frame = nil;
+	id<MTLTexture> shown = nil;
+	std::map<Uint64, id<MTLTexture>> shared;
+	bool redraw = false;
+	bool warnedTag = false;
+
+	SDL_Point offset{ 0, 0 };
+	SDL_FPoint scale{ 1.0f, 1.0f };
+
+	/* As in the shader. */
+	struct OverlayParams
+	{
+		std::array<float, 4> box = {};
+		std::array<float, 4> color = {};
+		std::array<float, 2> size = { 1.0f, 1.0f };
+		float alpha = 1.0f;
+		float boxAlpha = 0.0f;
+		float shadowAlpha = 0.0f;
+		float radius = 0.0f;
+		float blur = 1.0f;
+		float drop = 0.0f;
+	};
+	static_assert(sizeof(OverlayParams) == 64);
+	struct Overlay
+	{
+		id<MTLTexture> texture = nil;
+		OverlayParams params;
+	};
+	Overlay overlay;
+	Overlay notification;
+	Overlay cursor;
+	SDL_Point cursorHot{};
+	SDL_Point cursorPos{};
+	bool cursorVisible = false;
+	bool notificationBottom = false;
+	Uint64 notificationSince = 0;
+	bool notificationFadingOut = false;
+	bool animating = false;
+	/* One opaque pixel in the damage colour. */
+	id<MTLTexture> damageTexture = nil;
+	std::vector<SDL_Rect> damage;
+
+	~Impl()
+	{
+		if (view)
+			SDL_Metal_DestroyView(view);
+	}
+
+	bool init(SDL_Window* window, bool vsync);
+	id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString* fragment, bool blend);
+	id<MTLTexture> makeTexture(MTLPixelFormat format, int w, int h);
+	bool setOverlay(Overlay& target, SDL_Surface* surface);
+	void drawOverlays(id<MTLRenderCommandEncoder> encoder, int w, int h);
+};
+
+id<MTLRenderPipelineState> SdlD3D11Presenter::Impl::pipeline(id<MTLLibrary> library,
+                                                             NSString* fragment, bool blend)
+{
+	auto desc = [MTLRenderPipelineDescriptor new];
+	desc.vertexFunction = [library newFunctionWithName:@"vertexMain"];
+	desc.fragmentFunction = [library newFunctionWithName:fragment];
+	auto color = desc.colorAttachments[0];
+	color.pixelFormat = layer.pixelFormat;
+	color.blendingEnabled = blend;
+	color.sourceRGBBlendFactor = MTLBlendFactorOne;
+	color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+	color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+	color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+
+	NSError* error = nil;
+	auto state = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+	if (!state)
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "metal presenter: %s",
+		             error.localizedDescription.UTF8String);
+	return state;
+}
+
+bool SdlD3D11Presenter::Impl::init(SDL_Window* window, bool vsync)
+{
+	view = SDL_Metal_CreateView(window);
+	if (!view)
+	{
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "metal presenter: %s", SDL_GetError());
+		return false;
+	}
+	layer = (__bridge CAMetalLayer*)SDL_Metal_GetLayer(view);
+	device = MTLCreateSystemDefaultDevice();
+	queue = [device newCommandQueue];
+	if (!layer || !queue || !sync->slots || !sync->drawn)
+		return false;
+
+	layer.device = device;
+	layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+	layer.framebufferOnly = YES;
+	layer.opaque = YES;
+	layer.displaySyncEnabled = vsync;
+	layer.maximumDrawableCount = framesInFlight + 1;
+	auto space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	layer.colorspace = space;
+	CGColorSpaceRelease(space);
+
+	NSError* error = nil;
+	auto library = [device newLibraryWithSource:@(shaderSource) options:nil error:&error];
+	if (!library)
+	{
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "metal presenter: %s",
+		             error.localizedDescription.UTF8String);
+		return false;
+	}
+	framePipeline = pipeline(library, @"frameMain", false);
+	overlayPipeline = pipeline(library, @"overlayMain", true);
+
+	damageTexture = makeTexture(MTLPixelFormatBGRA8Unorm, 1, 1);
+	const Uint32 magenta = 0xffff00ff;
+	[damageTexture replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+	                 mipmapLevel:0
+	                   withBytes:&magenta
+	                 bytesPerRow:4];
+	return framePipeline && overlayPipeline && damageTexture;
+}
+
+id<MTLTexture> SdlD3D11Presenter::Impl::makeTexture(MTLPixelFormat format, int w, int h)
+{
+	auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+	                                                               width:static_cast<NSUInteger>(w)
+	                                                              height:static_cast<NSUInteger>(h)
+	                                                           mipmapped:NO];
+	desc.storageMode = MTLStorageModeShared;
+	desc.usage = MTLTextureUsageShaderRead;
+	return [device newTextureWithDescriptor:desc];
+}
+
+SdlD3D11Presenter::SdlD3D11Presenter(std::unique_ptr<Impl> impl) : _impl(std::move(impl))
+{
+}
+
+SdlD3D11Presenter::~SdlD3D11Presenter() = default;
+
+std::unique_ptr<SdlD3D11Presenter> SdlD3D11Presenter::create(void* hwnd, bool vsync,
+                                                             [[maybe_unused]] bool zeroCopy)
+{
+	@autoreleasepool
+	{
+		auto impl = std::make_unique<Impl>();
+		if (!impl->init(static_cast<SDL_Window*>(hwnd), vsync))
+			return nullptr;
+		return std::unique_ptr<SdlD3D11Presenter>(new SdlD3D11Presenter(std::move(impl)));
+	}
+}
+
+void SdlD3D11Presenter::setMapping(SDL_Point offset, SDL_FPoint scale)
+{
+	_impl->offset = offset;
+	_impl->scale = scale;
+}
+
+/* shortcut: writes into a texture that the last draw may still read, which can
+ * tear. Only what comes before the first frame of wulkan-host goes this way. */
+bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>& rects,
+                               UploadInfo* info)
+{
+	if (!surface)
+		return false;
+	const auto format = textureFormat(surface->format);
+	if (format == MTLPixelFormatInvalid)
+	{
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "metal presenter: unsupported pixel format %s",
+		             SDL_GetPixelFormatName(surface->format));
+		return false;
+	}
+
+	auto& frame = _impl->frame;
+	const SDL_Rect full{ 0, 0, surface->w, surface->h };
+	auto copy = rects;
+	if (!frame || (frame.pixelFormat != format) ||
+	    (frame.width != static_cast<NSUInteger>(surface->w)) ||
+	    (frame.height != static_cast<NSUInteger>(surface->h)))
+	{
+		frame = _impl->makeTexture(format, surface->w, surface->h);
+		if (!frame)
+			return false;
+		copy.clear();
+	}
+	if (copy.empty())
+		copy.push_back(full);
+
+	for (const auto& rect : copy)
+	{
+		SDL_Rect r{};
+		if (!SDL_GetRectIntersection(&rect, &full, &r))
+			continue;
+		const auto pixels =
+		    static_cast<const Uint8*>(surface->pixels) + 1ll * surface->pitch * r.y + 4ll * r.x;
+		[frame replaceRegion:MTLRegionMake2D(static_cast<NSUInteger>(r.x),
+		                                     static_cast<NSUInteger>(r.y),
+		                                     static_cast<NSUInteger>(r.w),
+		                                     static_cast<NSUInteger>(r.h))
+		         mipmapLevel:0
+		           withBytes:pixels
+		         bytesPerRow:static_cast<NSUInteger>(surface->pitch)];
+		if (info)
+			info->bytes += 4ull * static_cast<Uint64>(r.w) * static_cast<Uint64>(r.h);
+	}
+	_impl->shown = frame;
+	if (info)
+		info->path = UploadPath::cpu;
+	return true;
+}
+
+void* SdlD3D11Presenter::createShared(Uint64, int, int, Uint32, Uint32, Sint32)
+{
+	return nullptr;
+}
+
+bool SdlD3D11Presenter::uploadShared(Uint64 sharedId, const std::vector<SDL_Rect>& rects,
+                                     UploadInfo* info)
+{
+	if (!SdlWindow::isHostTexture(sharedId))
+		return false;
+
+	id<MTLTexture> texture = nil;
+	/* Without an image the guest's screen is black. */
+	if (const auto image = static_cast<Uint32>(sharedId); image != 0)
+	{
+		auto it = _impl->shared.find(sharedId);
+		if (it == _impl->shared.end())
+		{
+			auto surface = openSurface(image);
+			if (!surface)
+				return false;
+			auto desc = [MTLTextureDescriptor
+			    texture2DDescriptorWithPixelFormat:(IOSurfaceGetPixelFormat(surface) == 'l10r')
+			                                           ? MTLPixelFormatBGR10A2Unorm
+			                                           : MTLPixelFormatBGRA8Unorm
+			                                 width:IOSurfaceGetWidth(surface)
+			                                height:IOSurfaceGetHeight(surface)
+			                             mipmapped:NO];
+			desc.usage = MTLTextureUsageShaderRead;
+			texture = [_impl->device newTextureWithDescriptor:desc iosurface:surface plane:0];
+			CFRelease(surface);
+			if (!texture)
+				return false;
+			it = _impl->shared.emplace(sharedId, texture).first;
+		}
+		texture = it->second;
+	}
+
+	/* The other texture is read until the draws so far are done. */
+	_impl->shown = texture;
+	_impl->copyValue = _impl->draws;
+
+	if (info)
+	{
+		info->path = UploadPath::host;
+		if (rects.empty())
+			info->bytes = 4ull * texture.width * texture.height;
+		for (const auto& r : rects)
+			info->bytes += 4ull * static_cast<Uint64>(r.w) * static_cast<Uint64>(r.h);
+	}
+	return true;
+}
+
+/* The command buffers keep what they read. */
+void SdlD3D11Presenter::dropShared(Uint64 id)
+{
+	_impl->shared.erase(id);
+}
+
+void* SdlD3D11Presenter::waitHandle() const
+{
+	return _impl->sync->slots;
+}
+
+bool SdlD3D11Presenter::copyPending() const
+{
+	return _impl->sync->completed < _impl->copyValue;
+}
+
+void* SdlD3D11Presenter::copyHandle() const
+{
+	return _impl->sync->drawn;
+}
+
+bool SdlD3D11Presenter::setOverlay(SDL_Surface* surface)
+{
+	return _impl->setOverlay(_impl->overlay, surface);
+}
+
+bool SdlD3D11Presenter::setNotification(SDL_Surface* surface, bool bottom)
+{
+	/* Hiding fades the one shown out; draw() drops it after. */
+	if (!surface)
+	{
+		if (_impl->notification.texture && !_impl->notificationFadingOut)
+		{
+			_impl->notificationFadingOut = true;
+			_impl->notificationSince = SDL_GetTicksNS();
+		}
+		return true;
+	}
+	_impl->notificationBottom = bottom;
+	_impl->notificationFadingOut = false;
+	_impl->notificationSince = SDL_GetTicksNS();
+	return _impl->setOverlay(_impl->notification, surface);
+}
+
+bool SdlD3D11Presenter::setCursor(SDL_Surface* surface, SDL_Point hotspot)
+{
+	_impl->cursorHot = hotspot;
+	return _impl->setOverlay(_impl->cursor, surface);
+}
+
+void SdlD3D11Presenter::setCursorPosition(SDL_Point pos, bool visible)
+{
+	_impl->cursorPos = pos;
+	_impl->cursorVisible = visible;
+}
+
+bool SdlD3D11Presenter::animating() const
+{
+	return _impl->animating;
+}
+
+bool SdlD3D11Presenter::Impl::setOverlay(Overlay& target, SDL_Surface* surface)
+{
+	target = {};
+	if (!surface)
+		return true;
+
+	target.texture = makeTexture(MTLPixelFormatBGRA8Unorm, surface->w, surface->h);
+	if (!target.texture)
+		return false;
+	[target.texture replaceRegion:MTLRegionMake2D(0, 0, static_cast<NSUInteger>(surface->w),
+	                                              static_cast<NSUInteger>(surface->h))
+	                  mipmapLevel:0
+	                    withBytes:surface->pixels
+	                  bytesPerRow:static_cast<NSUInteger>(surface->pitch)];
+
+	auto& p = target.params;
+	p.size = { static_cast<float>(surface->w), static_cast<float>(surface->h) };
+	const auto props = SDL_GetSurfaceProperties(surface);
+	if (!SDL_HasProperty(props, SDL_D3D11_OVERLAY_BOX_W))
+		return true;
+	const auto get = [props](const char* name) { return SDL_GetFloatProperty(props, name, 0.0f); };
+	p.box = { get(SDL_D3D11_OVERLAY_BOX_X), get(SDL_D3D11_OVERLAY_BOX_Y),
+		      get(SDL_D3D11_OVERLAY_BOX_W), get(SDL_D3D11_OVERLAY_BOX_H) };
+	p.radius = get(SDL_D3D11_OVERLAY_BOX_RADIUS);
+	p.boxAlpha = get(SDL_D3D11_OVERLAY_BOX_ALPHA);
+	const auto rgb = SDL_GetNumberProperty(props, SDL_D3D11_OVERLAY_BOX_COLOR, 0);
+	for (size_t c = 0; c < 3; c++)
+		p.color[c] = static_cast<float>((rgb >> (16 - 8 * c)) & 0xff) / 255.0f;
+	p.shadowAlpha = get(SDL_D3D11_OVERLAY_SHADOW_ALPHA);
+	p.blur = std::max(get(SDL_D3D11_OVERLAY_SHADOW_BLUR), 1.0f);
+	p.drop = get(SDL_D3D11_OVERLAY_SHADOW_DROP);
+	return true;
+}
+
+void SdlD3D11Presenter::setDamage(const std::vector<SDL_Rect>& rects)
+{
+	_impl->damage = rects;
+}
+
+bool SdlD3D11Presenter::takeRedrawRequest()
+{
+	const auto redraw = _impl->redraw;
+	_impl->redraw = false;
+	return redraw;
+}
+
+/* The guest only sends other colours to a viewer that reported an HDR screen. */
+void SdlD3D11Presenter::setColorTag(Uint32 colorspace, Uint32 eotf)
+{
+	if (((colorspace != 9) && (eotf != 2)) || _impl->warnedTag)
+		return;
+	_impl->warnedTag = true;
+	SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "metal presenter: frames in HDR are shown as sRGB");
+}
+
+void SdlD3D11Presenter::setSdrWhite(float)
+{
+}
+
+void SdlD3D11Presenter::setToneMap(bool)
+{
+}
+
+const char* SdlD3D11Presenter::colorSpaceName() const
+{
+	return "sRGB";
+}
+
+std::string SdlD3D11Presenter::compositionMode()
+{
+	auto& sync = *_impl->sync;
+	std::scoped_lock lock(sync.lock);
+	std::array<char, 80> text = {};
+	if (sync.shown > 0)
+		(void)snprintf(text.data(), text.size(), "on screen after %.1f ms",
+		               1000.0 * sync.toScreen / sync.shown);
+	std::string mode = text.data();
+	if (sync.notShown > 0)
+		mode += ", " + std::to_string(sync.notShown) + " not shown";
+	sync.toScreen = 0.0;
+	sync.shown = 0;
+	sync.notShown = 0;
+	return mode;
+}
+
+void SdlD3D11Presenter::Impl::drawOverlays(id<MTLRenderCommandEncoder> encoder, int w, int h)
+{
+	[encoder setRenderPipelineState:overlayPipeline];
+	const auto draw = [encoder](id<MTLTexture> texture, OverlayParams params, float x, float y,
+	                            float width, float height, float alpha)
+	{
+		params.alpha = alpha;
+		[encoder setViewport:MTLViewport{ x, y, width, height, 0.0, 1.0 }];
+		[encoder setFragmentTexture:texture atIndex:0];
+		[encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];
+		[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	};
+	const auto drawOverlay = [&draw](const Overlay& o, float x, float y, float alpha,
+	                                 SDL_FPoint s = { 1.0f, 1.0f })
+	{
+		if (o.texture)
+			draw(o.texture, o.params, x, y, o.params.size[0] * s.x, o.params.size[1] * s.y, alpha);
+	};
+
+	/* Two pixels wide, inside the rect. */
+	for (const auto& r : damage)
+	{
+		const int t = std::min({ 2, r.w, r.h });
+		if (t <= 0)
+			continue;
+		for (const auto& e :
+		     { SDL_Rect{ r.x, r.y, r.w, t }, SDL_Rect{ r.x, r.y + r.h - t, r.w, t },
+		       SDL_Rect{ r.x, r.y, t, r.h }, SDL_Rect{ r.x + r.w - t, r.y, t, r.h } })
+			draw(damageTexture, {}, static_cast<float>(e.x), static_cast<float>(e.y),
+			     static_cast<float>(e.w), static_cast<float>(e.h), 1.0f);
+	}
+	drawOverlay(overlay, 0.0f, 0.0f, 1.0f);
+
+	/* Fades in over 200 ms and out over 150 ms, quick at first, and slides in
+	 * from its edge by a sixth of its height. */
+	const auto fadeMs = notificationFadingOut ? 150.0f : 200.0f;
+	const auto elapsedMs = static_cast<float>(SDL_GetTicksNS() - notificationSince) / 1000000.0f;
+	const auto progress = std::clamp(elapsedMs / fadeMs, 0.0f, 1.0f);
+	const auto eased = 1.0f - ((1.0f - progress) * (1.0f - progress) * (1.0f - progress));
+	const auto visible = notificationFadingOut ? 1.0f - eased : eased;
+	animating = notification.texture && (progress < 1.0f);
+	if (notificationFadingOut && (progress >= 1.0f))
+		notification = {};
+	const auto& size = notification.params.size;
+	const auto slide = std::round((1.0f - visible) * size[1] / 6.0f);
+	drawOverlay(notification,
+	            std::floor(std::max(0.0f, (static_cast<float>(w) - size[0]) / 2.0f)),
+	            notificationBottom ? std::max(0.0f, static_cast<float>(h) - size[1]) + slide
+	                               : -slide,
+	            visible);
+
+	/* On top of everything, like a hardware cursor. */
+	if (cursorVisible)
+		drawOverlay(cursor,
+		            static_cast<float>(offset.x) +
+		                static_cast<float>(cursorPos.x - cursorHot.x) * scale.x,
+		            static_cast<float>(offset.y) +
+		                static_cast<float>(cursorPos.y - cursorHot.y) * scale.y,
+		            1.0f, scale);
+}
+
+bool SdlD3D11Presenter::draw()
+{
+	@autoreleasepool
+	{
+		_impl->drawable = [_impl->layer nextDrawable];
+		if (!_impl->drawable)
+		{
+			/* The slot was not used. */
+			(void)ReleaseSemaphore(_impl->sync->slots, 1, nullptr);
+			_impl->redraw = true;
+			return false;
+		}
+		auto target = _impl->drawable.texture;
+
+		auto pass = [MTLRenderPassDescriptor new];
+		pass.colorAttachments[0].texture = target;
+		pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+		pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+
+		_impl->commands = [_impl->queue commandBuffer];
+		auto encoder = [_impl->commands renderCommandEncoderWithDescriptor:pass];
+		if (auto frame = _impl->shown)
+		{
+			[encoder setViewport:MTLViewport{ static_cast<double>(_impl->offset.x),
+			                                  static_cast<double>(_impl->offset.y),
+			                                  static_cast<double>(frame.width) * _impl->scale.x,
+			                                  static_cast<double>(frame.height) * _impl->scale.y,
+			                                  0.0, 1.0 }];
+			[encoder setRenderPipelineState:_impl->framePipeline];
+			[encoder setFragmentTexture:frame atIndex:0];
+			[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		}
+		_impl->drawOverlays(encoder, static_cast<int>(target.width),
+		                    static_cast<int>(target.height));
+		[encoder endEncoding];
+		return true;
+	}
+}
+
+bool SdlD3D11Presenter::present()
+{
+	@autoreleasepool
+	{
+		auto sync = _impl->sync;
+		/* The slot is free once the frame is on the screen. The frames of a
+		 * hidden window or a sleeping screen never are: a timer frees theirs. */
+		auto freed = std::make_shared<std::atomic<bool>>(false);
+		const auto release = [sync, freed]
+		{
+			if (!freed->exchange(true))
+				(void)ReleaseSemaphore(sync->slots, 1, nullptr);
+		};
+
+		const auto start = CACurrentMediaTime();
+		[_impl->drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+		  {
+			  std::scoped_lock lock(sync->lock);
+			  if (shown.presentedTime <= 0.0)
+			  {
+				  sync->notShown++;
+				  return;
+			  }
+			  sync->toScreen += shown.presentedTime - start;
+			  sync->shown++;
+		  }
+		  release();
+		}];
+		const auto number = ++_impl->draws;
+		[_impl->commands addCompletedHandler:^(id<MTLCommandBuffer>) {
+		  sync->completed = number;
+		  (void)SetEvent(sync->drawn);
+		  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC),
+		                 dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+			                 release();
+		                 });
+		}];
+		[_impl->commands presentDrawable:_impl->drawable];
+		[_impl->commands commit];
+		_impl->commands = nil;
+		_impl->drawable = nil;
+		return true;
+	}
+}

@@ -58,6 +58,10 @@
  * the source surface. A lost device (driver update, GPU reset) is set up again
  * on the next upload. None of this is thread safe: apart from create() and the
  * destructor it is meant to be driven by one render thread.
+ *
+ * On macOS, sdl_metal_presenter.mm implements the class with Metal. create()
+ * takes the SDL_Window there, only UploadPath::cpu and host exist, and HDR is
+ * missing.
  */
 class SdlD3D11Presenter
 {

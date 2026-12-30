@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(_WIN32)
 #include <dwmapi.h>
 #include <dxgi.h>
 
@@ -85,12 +86,8 @@ void SdlWin32VBlank::run()
 				output->Release();
 			output = find_output(now);
 			monitor = now;
-			std::scoped_lock lock(_lock);
-			_last = 0;
-			_period = 0;
 			early = 0;
-			_fit.n = 0;
-			publish(0, 0);
+			reset();
 		}
 
 		/* Some outputs return from WaitForVBlank at once: an Arc 140V at
@@ -126,6 +123,17 @@ void SdlWin32VBlank::run()
 	}
 	if (output)
 		output->Release();
+}
+
+#endif
+
+void SdlWin32VBlank::reset()
+{
+	std::scoped_lock lock(_lock);
+	_last = 0;
+	_period = 0;
+	_fit.n = 0;
+	publish(0, 0);
 }
 
 /* The period is smoothed over the intervals between wake-ups. One that is
@@ -168,6 +176,7 @@ void SdlWin32VBlank::vblank(int64_t qpc)
 		_outliers++;
 }
 
+#if defined(_WIN32)
 bool SdlWin32VBlank::dwmTiming()
 {
 	using TimingFn = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
@@ -189,6 +198,8 @@ bool SdlWin32VBlank::dwmTiming()
 	fitSample(_last, static_cast<int64_t>(info.cRefresh), true);
 	return true;
 }
+
+#endif
 
 /* The EMA in vblank() leaves the period up to 16 ticks off, and DWM's may be
  * the nominal one. The fit gives the real one, for the server's vblank to run

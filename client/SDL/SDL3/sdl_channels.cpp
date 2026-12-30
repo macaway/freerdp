@@ -35,7 +35,7 @@
 #include "sdl_disp.hpp"
 #include "sdl_utils.hpp"
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 #include "sdl_win32_power.hpp"
 #endif
 
@@ -207,7 +207,7 @@ void sdl_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEve
 		sdl->getDisplayChannelContext().initRefreshRate(ww);
 		sdl->vailOpen(ww);
 		sdl->cursorOpen(ww);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 		ww->Inhibit = [](WwDisplayClientContext*, UINT32 flags)
 		{ sdl_win32_power_inhibit(flags); };
 		/* Starts watching the lock state while the user is at the session. */

@@ -22,5 +22,5 @@
 /* Holds a Windows power request for each WWDISPLAY_INHIBIT_* flag, from any
  * thread. The display request is dropped while Windows is locked, so that
  * locking still turns the monitor off. The first call starts watching the
- * lock state. */
+ * lock state. On macOS it holds power assertions, also while locked. */
 void sdl_win32_power_inhibit(uint32_t flags);

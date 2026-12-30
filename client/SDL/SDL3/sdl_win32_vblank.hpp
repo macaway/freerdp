@@ -19,21 +19,45 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <thread>
 
+#if defined(_WIN32)
 #include <windows.h>
 
 struct IDXGIOutput;
+#else
+#include <time.h>
+
+#include <winpr/wtypes.h>
+
+/* In nanoseconds, on the clock Core Video's times are on. */
+inline BOOL QueryPerformanceCounter(LARGE_INTEGER* counter)
+{
+	counter->QuadPart = static_cast<int64_t>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+	return TRUE;
+}
+inline BOOL QueryPerformanceFrequency(LARGE_INTEGER* frequency)
+{
+	frequency->QuadPart = 1000000000;
+	return TRUE;
+}
+#endif
 
 /* A thread that waits for every vblank of the monitor @hwnd is on
  * (IDXGIOutput::WaitForVBlank) and follows the window to another monitor.
  * DWM's timing would be the primary monitor's only; it is the fallback
- * for outputs whose WaitForVBlank returns at once. */
+ * for outputs whose WaitForVBlank returns at once.
+ * On macOS, @window is the NSWindow, and Core Video tells the vblanks. */
 class SdlWin32VBlank
 {
   public:
+#if defined(_WIN32)
 	explicit SdlWin32VBlank(HWND hwnd);
+#else
+	explicit SdlWin32VBlank(void* window);
+#endif
 	SdlWin32VBlank(const SdlWin32VBlank& other) = delete;
 	SdlWin32VBlank(SdlWin32VBlank&& other) = delete;
 	SdlWin32VBlank& operator=(const SdlWin32VBlank& other) = delete;
@@ -51,17 +75,23 @@ class SdlWin32VBlank
 	[[nodiscard]] uint32_t periodNs(uint64_t* seq);
 
   private:
-	void run();
 	void vblank(int64_t qpc);
+	/* Forgets what it knows, for another monitor. */
+	void reset();
+#if defined(_WIN32)
+	void run();
 	/* Takes the last vblank and the period from DWM; false if it has none. */
 	bool dwmTiming();
+#endif
 	/* The vblank at @qpc is number @count; @dwm: counted by DWM. */
 	void fitSample(int64_t qpc, int64_t count, bool dwm);
 	void publish(uint32_t periodNs, int64_t qpc);
 
+#if defined(_WIN32)
 	HWND _hwnd;
-	int64_t _freq = 0;
 	std::atomic<bool> _stop = false;
+#endif
+	int64_t _freq = 0;
 
 	std::mutex _lock;
 	int64_t _last = 0;   /* QPC of the last vblank, 0 if unknown */
@@ -82,5 +112,10 @@ class SdlWin32VBlank
 	int64_t _periodAt = 0;
 	uint64_t _periodSeq = 0;
 
+#if defined(_WIN32)
 	std::thread _thread; /* last: starts in the constructor */
+#else
+	struct Link;
+	std::shared_ptr<Link> _link;
+#endif
 };
