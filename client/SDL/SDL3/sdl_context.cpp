@@ -1737,9 +1737,16 @@ bool SdlContext::moveMouseTo(const SDL_FPoint& pos)
 #endif
 	/* In relative mode the warp only sets where SDL puts the cursor on release. */
 	SDL_WarpMouseInWindow(window, spos.x, spos.y);
-	/* In relative mode the cursor is only for show: held where the server's pointer is. On macOS we
-	 * draw it (cursorOpen()), and the hidden one must stay away from the system's hot corners. */
-	if (grabMouse() && !sdl::utils::isCocoaDriver())
+	/* In relative mode the cursor is only for show: held where the server's pointer is. */
+	if (grabMouse() && sdl::utils::isCocoaDriver())
+	{
+		int x = 0;
+		int y = 0;
+		if (!drawsCursor() && SDL_GetWindowPosition(window, &x, &y))
+			std::ignore = SDL_WarpMouseGlobal(static_cast<float>(x) + spos.x,
+			                                  static_cast<float>(y) + spos.y);
+	}
+	else if (grabMouse())
 	{
 		const SDL_Rect r{ static_cast<int>(spos.x), static_cast<int>(spos.y), 1, 1 };
 		std::ignore = SDL_SetWindowMouseRect(window, &r);
@@ -3117,9 +3124,12 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 void SdlContext::cursorOpen(WwDisplayClientContext* ww)
 {
 	WINPR_ASSERT(ww);
-	/* On macOS SDL always hides the system's cursor in relative mode. */
+	/* On macOS the system's cursor must stay in the window that has the grab: with it over another
+	 * one, the next click would go there. */
 	if (sdl::utils::isCocoaDriver() &&
-	    freerdp_settings_get_bool(context()->settings, FreeRDP_MouseUseRelativeMove))
+	    freerdp_settings_get_bool(context()->settings, FreeRDP_MouseUseRelativeMove) &&
+	    (freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon) ||
+	     (virtualMonitors() > 1)))
 		_drawCursorWanted = true;
 	if (!_drawCursorWanted)
 		return;
