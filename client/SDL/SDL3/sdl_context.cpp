@@ -1720,7 +1720,16 @@ bool SdlContext::moveMouseTo(const SDL_FPoint& pos)
 		return true;
 
 	const auto id = SDL_GetWindowID(window);
-	const auto spos = pixelToScreen(id, pos);
+	auto spos = pixelToScreen(id, pos);
+	/* With a position outside the window, for example on another monitor, SDL takes the next click for
+	 * the mouse leaving the window. */
+	int w = 0;
+	int h = 0;
+	if (grabMouse() && SDL_GetWindowSize(window, &w, &h))
+	{
+		spos.x = std::clamp(spos.x, 0.0f, static_cast<float>(std::max(w - 1, 0)));
+		spos.y = std::clamp(spos.y, 0.0f, static_cast<float>(std::max(h - 1, 0)));
+	}
 #if defined(_WIN32)
 	if (sdl::win32::touchpad::moveCursor(window, spos.x, spos.y))
 		return true;
@@ -2214,8 +2223,9 @@ std::vector<SdlInputWindow> SdlContext::inputWindows(SDL_WindowID id, const SDL_
 			continue;
 
 		auto input = inputWindowGeometry(window.window(), window.renderer());
-		/* The presenter draws in window pixels, and window coordinates are pixels
-		 * on Windows, so only the local scale is left to undo. */
+		/* The presenter draws in window pixels. */
+		if (window.hasPresenter())
+			input.density = SDL_GetWindowPixelDensity(window.window());
 		if ((window.renderer() || window.hasPresenter()) && useLocalScale())
 			input.scale = _localScale;
 		/* Without /multimon or /sdl-windows the single window is the only 'monitor': it shows the
@@ -2241,7 +2251,11 @@ SDL_FPoint SdlContext::pixelToScreen(SDL_WindowID id, const SDL_FPoint& pos)
 	}
 
 	if (w->hasPresenter())
-		return applyLocalScaling(pos);
+	{
+		const auto spos = applyLocalScaling(pos);
+		const auto density = SDL_GetWindowPixelDensity(w->window());
+		return (density > 0.0f) ? SDL_FPoint{ spos.x / density, spos.y / density } : spos;
+	}
 
 	/* Ignore errors here, sometimes SDL has no renderer */
 	auto renderer = w->renderer();
