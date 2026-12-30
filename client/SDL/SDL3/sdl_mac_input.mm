@@ -172,24 +172,24 @@ namespace
 
 	/* Mission Control and the swipes between spaces do not work while an app hides the Dock and
 	 * turns process switching off. */
-	void blockSystemGestures(bool block)
+	void setPresentation(SDL_Window* window, bool fullscreen, bool captured)
 	{
 		NSApplicationPresentationOptions options = NSApplicationPresentationDefault;
-		if (block)
-			options = NSApplicationPresentationFullScreen | NSApplicationPresentationHideDock |
-			          NSApplicationPresentationHideMenuBar |
+		if (fullscreen && captured)
+			options = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar |
 			          NSApplicationPresentationDisableProcessSwitching;
-		else if (NSApp.currentSystemPresentationOptions & NSApplicationPresentationFullScreen)
-			options = NSApplicationPresentationFullScreen | NSApplicationPresentationAutoHideDock |
-			          NSApplicationPresentationAutoHideMenuBar;
-		@try
+		else if (fullscreen)
 		{
+			options =
+			    NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar;
+			/* SDL keeps the window above the Dock and the menu bar. */
+			NSWindow* win = (__bridge NSWindow*)SDL_GetPointerProperty(
+			    SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+			if (win.level != NSNormalWindowLevel)
+				win.level = NSNormalWindowLevel;
+		}
+		if (NSApp.presentationOptions != options)
 			NSApp.presentationOptions = options;
-		}
-		@catch (NSException* e)
-		{
-			WLog_WARN(TAG, "setting the presentation options failed: %s", e.reason.UTF8String);
-		}
 	}
 
 	void SDLCALL rawMotion(void*, Uint64, SDL_Window* window, SDL_MouseID, float* x, float* y)
@@ -334,12 +334,8 @@ void sdl::mac::updateTouchpad()
 	SDL_Window* window = SDL_GetKeyboardFocus();
 	const auto flags = window ? SDL_GetWindowFlags(window) : 0;
 	const bool captured = (flags & SDL_WINDOW_KEYBOARD_GRABBED) != 0;
-	/* SDL sets its flag before macOS is done, and the options are refused until then. */
-	const bool fullscreen =
-	    captured && (flags & SDL_WINDOW_FULLSCREEN) &&
-	    (s_fullscreen ||
-	     (NSApp.currentSystemPresentationOptions & NSApplicationPresentationFullScreen));
-	const SDL_WindowID id = (fullscreen || (captured && s_raw)) ? SDL_GetWindowID(window) : 0;
+	const bool fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+	const SDL_WindowID id = (captured && (fullscreen || s_raw)) ? SDL_GetWindowID(window) : 0;
 
 	if (id != s_windowID)
 	{
@@ -348,12 +344,6 @@ void sdl::mac::updateTouchpad()
 			listen(id != 0);
 		s_windowID = id;
 	}
-	/* Cocoa sets its own options again when it activates the app. */
-	if ((fullscreen != s_fullscreen) ||
-	    (fullscreen && !(NSApp.presentationOptions & NSApplicationPresentationHideMenuBar)))
-	{
-		s_fullscreen = fullscreen;
-		blockSystemGestures(fullscreen);
-		WLog_DBG(TAG, "system gestures %s", fullscreen ? "blocked" : "allowed");
-	}
+	s_fullscreen = fullscreen && captured;
+	setPresentation(window, fullscreen, captured);
 }

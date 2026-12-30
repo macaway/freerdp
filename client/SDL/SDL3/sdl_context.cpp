@@ -1742,12 +1742,9 @@ bool SdlContext::moveMouseTo(const SDL_FPoint& pos)
 	{
 		int x = 0;
 		int y = 0;
-		/* On the edge of the screen the cursor brings up the Dock, even when the app hides it. */
-		const float inset = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) ? 2.0f : 0.0f;
 		if (!drawsCursor() && SDL_GetWindowPosition(window, &x, &y))
-			std::ignore = SDL_WarpMouseGlobal(
-			    static_cast<float>(x) + std::min(std::max(spos.x, inset), static_cast<float>(w - 1) - inset),
-			    static_cast<float>(y) + std::min(std::max(spos.y, inset), static_cast<float>(h - 1) - inset));
+			std::ignore = SDL_WarpMouseGlobal(static_cast<float>(x) + spos.x,
+			                                  static_cast<float>(y) + spos.y);
 	}
 	else if (grabMouse())
 	{
