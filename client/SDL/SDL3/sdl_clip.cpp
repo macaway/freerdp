@@ -330,6 +330,7 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 	const char** mime_types = ev.mime_types;
 	size_t nformats = WINPR_ASSERTING_INT_CAST(size_t, ev.num_mime_types);
 	bool connected = false;
+	bool old_offer = false;
 	{
 		std::scoped_lock lock(_lock);
 		connected = (_ctx != nullptr);
@@ -340,7 +341,10 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 		{
 			current.reset(SDL_GetClipboardMimeTypes(&nformats));
 			mime_types = const_cast<const char**>(current.get());
-			if (!mime_types)
+			/* After a reconnect the clipboard can still hold what the server offered before.
+			 * It needs an announcement too, but there is nothing local to announce. */
+			old_offer = ownsClipboard();
+			if (!mime_types || old_offer)
 				nformats = 0;
 		}
 	}
@@ -389,7 +393,7 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 	 * list. Announcing it would replace the fresh server clipboard with the stale local one
 	 * (and the server would then ask us for data we no longer own). A genuine local change
 	 * cancels our data before its update is queued. */
-	if (ownsClipboard())
+	if (!old_offer && ownsClipboard())
 	{
 		WLog_Print(_log, WLOG_DEBUG, "ignoring stale local clipboard update");
 		return true;
@@ -1330,9 +1334,8 @@ const void* sdlClip::ClipDataCb(void* userdata, const char* mime_type, size_t* s
 	{
 		HANDLE hdl[2] = { freerdp_abort_event(clip->_sdl->context()), clip->_event };
 
-		const UINT32 timeout =
-		    freerdp_settings_get_uint32(clip->_sdl->context()->settings, FreeRDP_TcpAckTimeout);
-		DWORD status = WaitForMultipleObjects(ARRAYSIZE(hdl), hdl, FALSE, timeout);
+		/* Not the TCP timeout: a large image takes longer than a lost connection may */
+		DWORD status = WaitForMultipleObjects(ARRAYSIZE(hdl), hdl, FALSE, 10000);
 
 		if (status != WAIT_OBJECT_0 + 1)
 		{
