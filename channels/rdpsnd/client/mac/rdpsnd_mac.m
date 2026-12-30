@@ -50,6 +50,7 @@ typedef struct
 	AVAudioEngine *engine;
 	AVAudioPlayerNode *player;
 	UINT64 diff;
+	UINT64 reopened; /* when Play last tried to open the device again */
 } rdpsndMacPlugin;
 
 static BOOL rdpsnd_mac_set_format(rdpsndDevicePlugin *device, const AUDIO_FORMAT *format,
@@ -350,7 +351,22 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
 		UINT64 start = GetTickCount64();
 
 		if (!mac->isOpen)
-			return 0;
+		{
+			/* The output failed below, for example while the Mac woke up */
+			if (start - mac->reopened < 1000)
+				return 0;
+			mac->reopened = start;
+			@try
+			{
+				if (!rdpsnd_mac_open(device, &mac->format, mac->latency))
+					return 0;
+			}
+			@catch (NSException *e)
+			{
+				device->Close(device);
+				return 0;
+			}
+		}
 
 		step = 2 * mac->format.nChannels;
 
@@ -407,7 +423,7 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
 		}
 		@catch (NSException *e)
 		{
-			WLog_ERR(TAG, "audio output failed, dropping sound until the device is closed: %s",
+			WLog_ERR(TAG, "audio output failed, trying again in a second: %s",
 			         [e.reason UTF8String]);
 			mac->device.Close(&mac->device);
 		}
