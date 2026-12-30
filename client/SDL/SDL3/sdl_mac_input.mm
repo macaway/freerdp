@@ -236,8 +236,69 @@ namespace
 	}
 } // namespace
 
+/* In relative mode the server knows where a click is, and the cursor is only for show. On the edge of
+ * the window, Cocoa takes the click for its frame: it resizes or activates the window, and SDL gets it
+ * late or not at all. So the clicks go to SDL directly. */
+static NSEvent* clickDirectly(NSEvent* ev)
+{
+	static uint64_t pressed = 0;
+	const uint64_t button = 1ull << (ev.buttonNumber & 63);
+	const bool down = (NSEventMaskFromType(ev.type) &
+	                   (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+	                    NSEventMaskOtherMouseDown)) != 0;
+	NSView* view = ev.window.contentView;
+	if (down)
+	{
+		SDL_Window* window = SDL_GetMouseFocus();
+		if (!view || !window || !SDL_GetWindowRelativeMouseMode(window) ||
+		    (ev.window != (__bridge NSWindow*)SDL_GetPointerProperty(
+		                      SDL_GetWindowProperties(window),
+		                      SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)))
+			return ev;
+		pressed |= button;
+	}
+	else
+	{
+		/* The release goes where the press went. */
+		if (!view || !(pressed & button))
+			return ev;
+		pressed &= ~button;
+	}
+
+	switch (ev.type)
+	{
+		case NSEventTypeLeftMouseDown:
+			[view mouseDown:ev];
+			break;
+		case NSEventTypeLeftMouseUp:
+			[view mouseUp:ev];
+			break;
+		case NSEventTypeRightMouseDown:
+			[view rightMouseDown:ev];
+			break;
+		case NSEventTypeRightMouseUp:
+			[view rightMouseUp:ev];
+			break;
+		case NSEventTypeOtherMouseDown:
+			[view otherMouseDown:ev];
+			break;
+		default:
+			[view otherMouseUp:ev];
+			break;
+	}
+	return nil;
+}
+
 void sdl::mac::useRawMouseMotion()
 {
+	[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+	                                              NSEventMaskRightMouseDown |
+	                                              NSEventMaskRightMouseUp |
+	                                              NSEventMaskOtherMouseDown |
+	                                              NSEventMaskOtherMouseUp
+	                                      handler:^NSEvent*(NSEvent* ev) {
+		                                      return clickDirectly(ev);
+	                                      }];
 	SDL_SetRelativeMouseTransform(rawMotion, nullptr);
 }
 
@@ -287,7 +348,9 @@ void sdl::mac::updateTouchpad()
 			listen(id != 0);
 		s_windowID = id;
 	}
-	if (fullscreen != s_fullscreen)
+	/* Cocoa sets its own options again when it activates the app. */
+	if ((fullscreen != s_fullscreen) ||
+	    (fullscreen && !(NSApp.presentationOptions & NSApplicationPresentationHideMenuBar)))
 	{
 		s_fullscreen = fullscreen;
 		blockSystemGestures(fullscreen);
