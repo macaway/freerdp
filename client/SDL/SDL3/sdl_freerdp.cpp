@@ -836,6 +836,7 @@ int main(int argc, char* argv[])
 	/* macOS has no num lock state, SDL_KMOD_NUM always starts off and we would turn num lock
 	 * off on the server with every sync. Start with it on, the server LEDs take over from there. */
 	SDL_SetModState(SDL_GetModState() | SDL_KMOD_NUM);
+	sdl::utils::removeMenuShortcuts();
 #endif
 
 	/* Redirect SDL log messages to wLog */

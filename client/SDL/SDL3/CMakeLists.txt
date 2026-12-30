@@ -144,7 +144,7 @@ if(WIN32)
   list(APPEND LIBS hid d3d11 d3d12 dxgi)
 elseif(APPLE)
   set(MAC_SRCS sdl_metal_presenter.mm sdl_mac_vblank.mm sdl_mac_text_canvas.mm
-               sdl_mac_hdr_info.mm)
+               sdl_mac_hdr_info.mm sdl_mac_menu.mm)
   set_source_files_properties(${MAC_SRCS} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
   list(APPEND SRCS sdl_d3d11_presenter.hpp sdl_text_canvas.hpp ${MAC_SRCS})
   list(APPEND SRCS sdl_win32_vblank.hpp sdl_win32_vblank.cpp)

@@ -401,6 +401,17 @@ void SdlWindow::fullscreen(bool enter, bool forceOriginalDisplay)
 	}
 	std::ignore = SDL_SetWindowFullscreen(_window, enter);
 	std::ignore = SDL_SyncWindow(_window);
+
+	/* macOS refuses while any other window is still leaving full screen, which takes up to a second,
+	 * for example that of a client that just ended. */
+	for (int i = 0; enter && sdl::utils::isCocoaDriver() && (i < 10) &&
+	                ((SDL_GetWindowFlags(_window) & SDL_WINDOW_FULLSCREEN) == 0);
+	     i++)
+	{
+		SDL_Delay(200);
+		std::ignore = SDL_SetWindowFullscreen(_window, true);
+		std::ignore = SDL_SyncWindow(_window);
+	}
 }
 
 void SdlWindow::minimize()
@@ -2701,7 +2712,10 @@ static SDL_Window* createDummy(SDL_DisplayID id)
 
 rdpMonitor SdlWindow::query(SDL_DisplayID id, bool forceAsPrimary)
 {
-	if (sdl::utils::isWaylandDriver() || sdl::utils::isX11Driver() || sdl::utils::isWindowsDriver())
+	/* On macOS a full screen dummy window takes a while to leave, and until then the system refuses
+	 * to make the real window full screen (/f). */
+	if (sdl::utils::isWaylandDriver() || sdl::utils::isX11Driver() ||
+	    sdl::utils::isWindowsDriver() || sdl::utils::isCocoaDriver())
 		return queryDisplay(id, forceAsPrimary);
 
 	std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window(createDummy(id), SDL_DestroyWindow);

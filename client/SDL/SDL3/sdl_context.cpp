@@ -1727,8 +1727,9 @@ bool SdlContext::moveMouseTo(const SDL_FPoint& pos)
 #endif
 	/* In relative mode the warp only sets where SDL puts the cursor on release. */
 	SDL_WarpMouseInWindow(window, spos.x, spos.y);
-	/* In relative mode the cursor is only for show: held where the server's pointer is. */
-	if (grabMouse())
+	/* In relative mode the cursor is only for show: held where the server's pointer is. On macOS we
+	 * draw it (cursorOpen()), and the hidden one must stay away from the system's hot corners. */
+	if (grabMouse() && !sdl::utils::isCocoaDriver())
 	{
 		const SDL_Rect r{ static_cast<int>(spos.x), static_cast<int>(spos.y), 1, 1 };
 		std::ignore = SDL_SetWindowMouseRect(window, &r);
@@ -3101,6 +3102,10 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 void SdlContext::cursorOpen(WwDisplayClientContext* ww)
 {
 	WINPR_ASSERT(ww);
+	/* On macOS SDL always hides the system's cursor in relative mode. */
+	if (sdl::utils::isCocoaDriver() &&
+	    freerdp_settings_get_bool(context()->settings, FreeRDP_MouseUseRelativeMove))
+		_drawCursorWanted = true;
 	if (!_drawCursorWanted)
 		return;
 	if (!desktopPresenter())

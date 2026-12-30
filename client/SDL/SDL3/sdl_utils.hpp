@@ -125,6 +125,11 @@ namespace sdl::utils
 	/* True for tiling compositors (Sway, Hyprland, river), by desktop name. */
 	[[nodiscard]] bool isTilingCompositor();
 	[[nodiscard]] bool isWindowsDriver();
+	[[nodiscard]] bool isCocoaDriver();
+#if defined(__APPLE__)
+	/* Command+Q, W, H and M are for the session, like every other key. */
+	void removeMenuShortcuts();
+#endif
 
 	[[nodiscard]] std::string windowTitle(const rdpSettings* settings);
 
