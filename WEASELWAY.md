@@ -212,19 +212,3 @@ it calls `SetColorSpace1` when the tag changes: PQ BT.2020 for HDR10, gamma
 is PQ, the overlays and the drawn cursor are converted from sRGB to PQ at the
 monitor's SDR white level. The stats show the swap chain's colour space and
 whether DWM composes the frames or scans them out directly.
-
-## CI
-
-[build.yml](.github/workflows/build.yml) builds both packages on pushes to
-`main` and on pull requests and uploads each client with its DLLs as an
-artifact, `freerdp-amd64` and `freerdp-arm64`.
-[release.yml](.github/workflows/release.yml) does the same for a tag and
-attaches `freerdp-amd64-<tag>.zip` and `freerdp-arm64-<tag>.zip` to a
-release. weaselway's installer downloads them. Releases up to v1.8.2 have
-only an x86_64 `freerdp-<tag>.zip`. This repository has GitHub's immutable
-releases turned on, so a published tag name can never be used again; v1.6.0
-is lost that way.
-
-Both workflows push what they build to weaselway.cachix.org (token in the
-`CACHIX_AUTH_TOKEN` secret), where the weaselway image build finds the
-client. Pull requests from forks get no secrets and only read the cache.
