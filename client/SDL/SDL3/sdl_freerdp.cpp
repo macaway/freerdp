@@ -852,7 +852,7 @@ int main(int argc, char* argv[])
 	sdl::utils::removeMenuShortcuts();
 	if (sdl::utils::isCocoaDriver())
 	{
-		sdl::mac::useRawMouseMotion();
+		sdl::mac::useRawMouse();
 		if (sdl->touchpadGestures())
 		{
 			/* Without the touch channel the fingers would become mouse clicks. */

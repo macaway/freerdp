@@ -19,8 +19,9 @@
 
 namespace sdl::mac
 {
-	/* Relative mouse motion comes from the device from here on, without macOS' acceleration. */
-	void useRawMouseMotion();
+	/* In relative mode, the mouse's motion and wheel come from the device from here on, without
+	 * macOS' acceleration. */
+	void useRawMouse();
 
 	/* Forwards the fingers on the trackpad as SDL finger events while the keyboard is captured, for
 	 * the server's input stack to make gestures of. Gestures of three and more fingers only in full

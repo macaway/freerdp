@@ -18,6 +18,7 @@
 #include "sdl_mac_input.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <vector>
 
@@ -220,7 +221,28 @@ namespace
 		*y = static_cast<float>(dy) / ((density > 0.0f) ? density : 1.0f);
 	}
 
-	/* Drops the scrolling macOS makes of forwarded fingers, with its momentum after they lifted. */
+	/* Replaces macOS' accelerated scrolling with the notches the wheel turned. Trackpads and Magic
+	 * Mice keep theirs, they have no notches. */
+	void rawWheel(SDL_MouseWheelEvent& wheel, NSEvent* ev)
+	{
+		/* kCGScrollWheelEventRawDeltaAxis1 and 2, which the macOS 14 SDK does not have */
+		constexpr auto rawDeltaY = static_cast<CGEventField>(178);
+		constexpr auto rawDeltaX = static_cast<CGEventField>(177);
+
+		const auto cg = ev.CGEvent;
+		const auto x = std::abs(CGEventGetDoubleValueField(cg, rawDeltaX));
+		const auto y = std::abs(CGEventGetDoubleValueField(cg, rawDeltaY));
+		/* Events other programs make do not have them. */
+		if (ev.hasPreciseScrollingDeltas || ((x == 0.0) && (y == 0.0)))
+			return;
+		/* The sign fits wheel.direction. With Shift, macOS has it on the other axis. */
+		const auto sign = ev.deltaX + ev.deltaY;
+		wheel.x = static_cast<float>(-std::copysign(x, sign));
+		wheel.y = static_cast<float>(std::copysign(y, sign));
+	}
+
+	/* Makes the wheel raw in relative mode. Drops the scrolling macOS makes of forwarded fingers,
+	 * with its momentum after they lifted. */
 	bool SDLCALL filterWheel(void*, SDL_Event* event)
 	{
 		static bool forwarded = false;
@@ -229,6 +251,8 @@ namespace
 		NSEvent* ev = NSApp.currentEvent;
 		if (!ev || (ev.type != NSEventTypeScrollWheel))
 			return true;
+		if (SDL_GetWindowRelativeMouseMode(SDL_GetWindowFromID(event->wheel.windowID)))
+			rawWheel(event->wheel, ev);
 		if (ev.phase & (NSEventPhaseMayBegin | NSEventPhaseBegan))
 			forwarded = !s_down.empty();
 		const bool gesture = (ev.phase | ev.momentumPhase) != NSEventPhaseNone;
@@ -289,7 +313,7 @@ static NSEvent* clickDirectly(NSEvent* ev)
 	return nil;
 }
 
-void sdl::mac::useRawMouseMotion()
+void sdl::mac::useRawMouse()
 {
 	[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
 	                                              NSEventMaskRightMouseDown |
@@ -300,6 +324,7 @@ void sdl::mac::useRawMouseMotion()
 		                                      return clickDirectly(ev);
 	                                      }];
 	SDL_SetRelativeMouseTransform(rawMotion, nullptr);
+	SDL_SetEventFilter(filterWheel, nullptr);
 }
 
 bool sdl::mac::forwardTouchpad(bool raw)
@@ -322,7 +347,6 @@ bool sdl::mac::forwardTouchpad(bool raw)
 
 	s_enabled = true;
 	s_raw = raw;
-	SDL_SetEventFilter(filterWheel, nullptr);
 	return true;
 }
 
