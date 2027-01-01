@@ -25,7 +25,7 @@
 #include <freerdp/types.h>
 #include <freerdp/event.h>
 #include <freerdp/client/disp.h>
-#include <freerdp/client/wwdisplay.h>
+#include <freerdp/client/mwdisplay.h>
 
 #include "sdl_types.hpp"
 
@@ -48,8 +48,8 @@ class sdlDispContext
 	[[nodiscard]] bool init(DispClientContext* disp);
 	[[nodiscard]] bool uninit(DispClientContext* disp);
 
-	/* weaselway's channel for the monitor's refresh rate. */
-	void initRefreshRate(WwDisplayClientContext* ww);
+	/* macaway's channel for the monitor's refresh rate. */
+	void initRefreshRate(MwDisplayClientContext* ww);
 	void uninitRefreshRate();
 
 	[[nodiscard]] bool handleEvent(const SDL_DisplayEvent& ev);
@@ -74,9 +74,9 @@ class sdlDispContext
 	[[nodiscard]] bool sendLayout(const rdpMonitor* monitors, size_t nmonitors);
 
 	void updateRefreshRate();
-	void updateRefreshRate(WwDisplayClientContext* ww, const SdlWindow& window);
+	void updateRefreshRate(MwDisplayClientContext* ww, const SdlWindow& window);
 	void updateHdrInfo();
-	void updateHdrInfo(WwDisplayClientContext* ww, SdlWindow& window);
+	void updateHdrInfo(MwDisplayClientContext* ww, SdlWindow& window);
 
 	[[nodiscard]] bool updateMonitor(SDL_WindowID id);
 	[[nodiscard]] bool updateMonitors(SDL_EventType type, SDL_DisplayID displayID);
@@ -93,7 +93,7 @@ class sdlDispContext
 	SdlContext* _sdl = nullptr;
 	DispClientContext* _disp = nullptr;
 	/* Set on the channel's thread, used on the SDL thread. */
-	std::atomic<WwDisplayClientContext*> _ww = nullptr;
+	std::atomic<MwDisplayClientContext*> _ww = nullptr;
 	UINT64 _lastSentDate = 0;
 	bool _activated = false;
 	std::atomic<UINT32> _maxMonitors{ 0 }; /* set on the channel thread */

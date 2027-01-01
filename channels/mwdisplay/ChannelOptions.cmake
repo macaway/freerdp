@@ -4,13 +4,13 @@ set(OPTION_SERVER_DEFAULT OFF)
 
 define_channel_options(
   NAME
-  "wwdisplay"
+  "mwdisplay"
   TYPE
   "dynamic"
   DESCRIPTION
-  "Weaselway display information (the client monitor's refresh rate)"
+  "Macaway display information (the client monitor's refresh rate)"
   SPECIFICATIONS
-  "weaselway"
+  "macaway"
   DEFAULT
   ${OPTION_DEFAULT}
   CLIENT_DEFAULT

@@ -32,7 +32,7 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/client/window_info_service.h>
 #include <freerdp/client/gfxredir.h>
-#include <freerdp/client/wwdisplay.h>
+#include <freerdp/client/mwdisplay.h>
 
 #include <SDL3/SDL.h>
 
@@ -175,7 +175,7 @@ class SdlContext
 
 	/* /sdl-touchpad-gestures: forward 3+ finger touchpad gestures as
 	 * touch contacts (Windows only). Off by default: only a server that
-	 * turns such contacts back into gestures (weaselway's mutter) wants
+	 * turns such contacts back into gestures (macaway's mutter) wants
 	 * them. */
 	[[nodiscard]] bool touchpadGestures() const;
 	/* /sdl-touchpad-raw: forward every contact, and the server moves its
@@ -247,11 +247,11 @@ class SdlContext
 	/* VAIL (WEASELWAY.md): two GPU textures per window, shared with the WSL
 	 * VM, which the compositor draws into instead of gfxredir's shared
 	 * memory; on Windows with the presenter. vailOpen() runs when
-	 * Weaselway::Display opens and tells the server whether VAIL works; the
+	 * Macaway::Display opens and tells the server whether VAIL works; the
 	 * target and present callbacks run on its thread. A VAIL present takes
 	 * the place of a gfxredir one for its window, and is acked like one, once
 	 * the window no longer reads the other texture. */
-	void vailOpen(WwDisplayClientContext* ww);
+	void vailOpen(MwDisplayClientContext* ww);
 	void vailClose();
 	void vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height, UINT32 format,
 	                UINT32 luidLow, INT32 luidHigh);
@@ -263,11 +263,11 @@ class SdlContext
 	                 const SDL_Rect& rect, UINT32 colorspace, UINT32 eotf);
 
 	/* /sdl-draw-cursor (WEASELWAY.md): the presenters draw the guest's cursor
-	 * where Weaselway::Display's CURSOR_POSITION puts it, instead of Windows
+	 * where Macaway::Display's CURSOR_POSITION puts it, instead of Windows
 	 * showing it at the mouse. cursorOpen() asks the server when the channel
 	 * connects; drawing starts with its answer (SDL_EVENT_USER_CURSOR_MODE,
 	 * setDrawCursor()) and ends when the channel goes. */
-	void cursorOpen(WwDisplayClientContext* ww);
+	void cursorOpen(MwDisplayClientContext* ww);
 	[[nodiscard]] bool setDrawCursor(bool on);
 	[[nodiscard]] bool drawsCursor() const;
 	/* SDL thread: the image (BGRA32 with premultiplied alpha, nullptr hides
@@ -471,7 +471,7 @@ class SdlContext
 		UINT64 presentId = 0;
 		UINT64 queuedAt = 0;
 		Uint64 queuedAtNS = 0; /* SDL_GetTicksNS(), for the stats overlay */
-		bool vail = false;     /* acked on Weaselway::Display */
+		bool vail = false;     /* acked on Macaway::Display */
 		UINT32 status = 0;     /* the VAIL ack's */
 	};
 
@@ -521,7 +521,7 @@ class SdlContext
 	GfxRedirClientContext* _gfxRedir = nullptr;
 
 	/* Guarded by _critical, like the gfxredir state. */
-	WwDisplayClientContext* _vail = nullptr; /* while VAIL is on */
+	MwDisplayClientContext* _vail = nullptr; /* while VAIL is on */
 	std::map<UINT64, VailBuffer> _vailBuffers;  /* by bufferId */
 	/* VAIL_TARGETs whose window has not made the textures yet. */
 	struct VailRequest

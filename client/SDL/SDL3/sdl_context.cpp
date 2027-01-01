@@ -141,7 +141,7 @@ SdlContext::SdlContext(rdpContext* context)
 	                  "Offer HDR to the server while the monitor has HDR on (auto), always, and "
 	                  "tone map its frames to SDR while the monitor has HDR off (always) or in any "
 	                  "case (tonemap), or never (off) (needs the presenter and "
-	                  "weaselwayd)" });
+	                  "macawayd)" });
 	_args.push_back({ sdl_touchpad_gestures, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse,
 	                  nullptr, -1, nullptr,
 	                  "Forward 3+ finger touchpad gestures as touch input (Windows, macOS in "
@@ -157,7 +157,7 @@ SdlContext::SdlContext(rdpContext* context)
 	_args.push_back({ sdl_draw_cursor, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr,
 	                  -1, nullptr,
 	                  "Draw the remote cursor where the server's cursor plane is, instead of "
-	                  "as the Windows cursor (Windows, needs the presenter and weaselwayd)" });
+	                  "as the Windows cursor (Windows, needs the presenter and macawayd)" });
 	_args.push_back({ hotkey_mod, COMMAND_LINE_VALUE_REQUIRED, "<keys>", nullptr, nullptr, -1,
 	                  nullptr,
 	                  "Modifier keys for the viewer hotkeys, joined by '+', from lctrl, rctrl, "
@@ -1463,10 +1463,10 @@ bool SdlContext::addVirtualMonitor()
 {
 	if (!sdl_can_change_windows(this) || _windows.empty())
 		return true;
-	/* The server's limit, and the one of wwdisplay's per monitor messages. */
+	/* The server's limit, and the one of mwdisplay's per monitor messages. */
 	auto limit = getDisplayChannelContext().maxMonitors();
-	if ((limit == 0) || (limit > WWDISPLAY_MAX_MONITORS))
-		limit = WWDISPLAY_MAX_MONITORS;
+	if ((limit == 0) || (limit > MWDISPLAY_MAX_MONITORS))
+		limit = MWDISPLAY_MAX_MONITORS;
 	if (_windows.size() >= limit)
 	{
 		WLog_Print(getWLog(), WLOG_WARN, "the server takes at most %" PRIu32 " monitors", limit);
@@ -2518,10 +2518,10 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		else if (strcmp(arg->Name, sdl_windows) == 0)
 		{
 			const auto count = arg->Value ? strtoul(arg->Value, nullptr, 10) : 0;
-			if ((count < 1) || (count > WWDISPLAY_MAX_MONITORS))
+			if ((count < 1) || (count > MWDISPLAY_MAX_MONITORS))
 			{
 				WLog_ERR(CLIENT_TAG("SDL"), "Invalid /%s value '%s', expected 1 to %d", sdl_windows,
-				         arg->Value ? arg->Value : "", WWDISPLAY_MAX_MONITORS);
+				         arg->Value ? arg->Value : "", MWDISPLAY_MAX_MONITORS);
 				return -2;
 			}
 			sdl->_virtualMonitors = count;
@@ -2993,7 +2993,7 @@ bool SdlContext::gfxRedirQueuePresent(GfxRedirClientContext* redir,
 void SdlContext::gfxRedirCompletePresent()
 {
 	GfxRedirClientContext* redir = nullptr;
-	WwDisplayClientContext* ww = nullptr;
+	MwDisplayClientContext* ww = nullptr;
 	std::vector<GfxRedirPending> pending;
 	UINT64 drawnAt = 0;
 
@@ -3089,7 +3089,7 @@ void SdlContext::gfxRedirDropPool(UINT64 poolId)
 	}
 }
 
-void SdlContext::vailOpen(WwDisplayClientContext* ww)
+void SdlContext::vailOpen(MwDisplayClientContext* ww)
 {
 	WINPR_ASSERT(ww);
 #if defined(WITH_GPU_PRESENTER)
@@ -3101,20 +3101,20 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 #endif
 
 	ww->custom = this;
-	ww->VailTarget = [](WwDisplayClientContext* context, UINT16 monitor, UINT32 generation,
+	ww->VailTarget = [](MwDisplayClientContext* context, UINT16 monitor, UINT32 generation,
 	                    UINT32 width, UINT32 height, UINT32 format, UINT32 luidLow, INT32 luidHigh)
 	{
 		static_cast<SdlContext*>(context->custom)
 		    ->vailTarget(monitor, generation, width, height, format, luidLow, luidHigh);
 	};
-	ww->VailPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
+	ww->VailPresent = [](MwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
 	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height,
 	                     UINT32 colorspace, UINT32 eotf)
 	{
 		static_cast<SdlContext*>(context->custom)
 		    ->vailPresent(monitor, presentId, bufferId, { x, y, width, height }, colorspace, eotf);
 	};
-	ww->HostPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
+	ww->HostPresent = [](MwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
 	                     UINT32 id, UINT32 textureWidth, UINT32 textureHeight, INT32 x, INT32 y,
 	                     INT32 width, INT32 height, UINT32 colorspace, UINT32 eotf)
 	{
@@ -3127,12 +3127,12 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 		std::unique_lock lock(_critical);
 		_vail = ww;
 	}
-	if (ww->SetVail(ww, WWDISPLAY_VAIL_ACTIVE | WWDISPLAY_VAIL_HOST) != CHANNEL_RC_OK)
+	if (ww->SetVail(ww, MWDISPLAY_VAIL_ACTIVE | MWDISPLAY_VAIL_HOST) != CHANNEL_RC_OK)
 		WLog_Print(getWLog(), WLOG_WARN, "vail: cannot tell the server");
 #endif
 }
 
-void SdlContext::cursorOpen(WwDisplayClientContext* ww)
+void SdlContext::cursorOpen(MwDisplayClientContext* ww)
 {
 	WINPR_ASSERT(ww);
 	/* On macOS the system's cursor must stay in the window that has the grab: with it over another
@@ -3153,16 +3153,16 @@ void SdlContext::cursorOpen(WwDisplayClientContext* ww)
 	}
 
 	ww->custom = this;
-	ww->CursorCaps = [](WwDisplayClientContext*, UINT32 flags)
+	ww->CursorCaps = [](MwDisplayClientContext*, UINT32 flags)
 	{
 		if (!sdl_push_user_event(SDL_EVENT_USER_CURSOR_MODE,
-		                         static_cast<int>(flags & WWDISPLAY_CURSOR_DRAWN)))
+		                         static_cast<int>(flags & MWDISPLAY_CURSOR_DRAWN)))
 			SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "cannot switch the cursor mode");
 	};
-	ww->CursorPosition = [](WwDisplayClientContext* context, UINT16 monitor, INT32 x, INT32 y,
+	ww->CursorPosition = [](MwDisplayClientContext* context, UINT16 monitor, INT32 x, INT32 y,
 	                        UINT32 flags)
 	{ static_cast<SdlContext*>(context->custom)->cursorPosition(monitor, x, y, flags); };
-	if (ww->SetCursorCaps(ww, WWDISPLAY_CURSOR_DRAWN) != CHANNEL_RC_OK)
+	if (ww->SetCursorCaps(ww, MWDISPLAY_CURSOR_DRAWN) != CHANNEL_RC_OK)
 		WLog_Print(getWLog(), WLOG_WARN, "cannot ask the server to let us draw the cursor");
 }
 
@@ -3221,7 +3221,7 @@ void SdlContext::cursorPosition(UINT16 monitor, INT32 x, INT32 y, UINT32 flags)
 		_drawnCursor.monitor = monitor;
 		_drawnCursor.pos = { x, y };
 		_drawnCursor.deadlineNs =
-		    (flags & WWDISPLAY_CURSOR_FRAME_FOLLOWS) ? SDL_GetTicksNS() + frameWaitNs : 0;
+		    (flags & MWDISPLAY_CURSOR_FRAME_FOLLOWS) ? SDL_GetTicksNS() + frameWaitNs : 0;
 		_drawnCursor.serial++;
 	}
 	wakeRenderThread();
@@ -3319,7 +3319,7 @@ void SdlContext::vailMakeBuffers(SdlWindow& window)
 {
 #if defined(_WIN32)
 	VailRequest request;
-	WwDisplayClientContext* ww = nullptr;
+	MwDisplayClientContext* ww = nullptr;
 	{
 		std::unique_lock lock(_critical);
 		const auto it =

@@ -24,7 +24,7 @@
 class SdlFrameColumns
 {
   public:
-	/* weaselwayd paces the guest so that frames are ready this long before the
+	/* macawayd paces the guest so that frames are ready this long before the
 	 * monitor's refresh (its PACING_TARGET_SLACK_US). */
 	static constexpr double targetMs = 3.0;
 	/* A longer time without a frame is a pause, not a stall. */

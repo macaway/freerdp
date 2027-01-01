@@ -158,7 +158,7 @@ static UINT32 to_nits(float v)
 	return static_cast<UINT32>(std::clamp(std::lround(v), 0L, 100000L));
 }
 
-bool sdl_win32_hdr_info(HWND hwnd, WWDISPLAY_HDR_INFO* info)
+bool sdl_win32_hdr_info(HWND hwnd, MWDISPLAY_HDR_INFO* info)
 {
 	*info = {};
 	HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -167,7 +167,7 @@ bool sdl_win32_hdr_info(HWND hwnd, WWDISPLAY_HDR_INFO* info)
 		return false;
 
 	if (desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
-		info->flags |= WWDISPLAY_HDR_ON;
+		info->flags |= MWDISPLAY_HDR_ON;
 	info->maxLuminance = to_nits(desc.MaxLuminance);
 	info->maxFullFrame = to_nits(desc.MaxFullFrameLuminance);
 	info->minLuminance =

@@ -1,6 +1,6 @@
-define_channel_client("wwdisplay")
+define_channel_client("mwdisplay")
 
-set(${MODULE_PREFIX}_SRCS wwdisplay_main.c)
+set(${MODULE_PREFIX}_SRCS mwdisplay_main.c)
 
 set(${MODULE_PREFIX}_LIBS winpr)
 

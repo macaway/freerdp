@@ -943,7 +943,7 @@ sdlInput::sdlInput(SdlContext* sdl)
 	_hotkeyGrab = prefKeyValue("SDL_Grab", SDL_SCANCODE_G);
 	_hotkeyDisconnect = prefKeyValue("SDL_Disconnect", SDL_SCANCODE_D);
 	_hotkeyMinimize = prefKeyValue("SDL_Minimize", SDL_SCANCODE_M);
-	/* Unbound: upstream's overlay draws only with -sdl-presenter, weaselway has its own. */
+	/* Unbound: upstream's overlay draws only with -sdl-presenter, macaway has its own. */
 	_hotkeyInfo = prefKeyValue("SDL_Info", SDL_SCANCODE_UNKNOWN);
 	_hotkeyAddMonitor = prefKeyValue("SDL_AddMonitor", SDL_SCANCODE_N);
 	_hotkeyRemoveMonitor = prefKeyValue("SDL_RemoveMonitor", SDL_SCANCODE_X);

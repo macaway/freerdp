@@ -37,7 +37,7 @@
 #include <SDL3/SDL.h>
 
 #include <freerdp/settings_types.h>
-#include <freerdp/client/wwdisplay.h>
+#include <freerdp/client/mwdisplay.h>
 
 #include "sdl_frame_columns.hpp"
 
@@ -247,8 +247,8 @@ class SdlWindow
 	static void setVSync(bool enable);
 
 	/* Where presented frames land relative to the monitor's vblank goes to
-	 * weaselwayd through this channel, while it is set. Process wide. */
-	static void setPresentTimingChannel(WwDisplayClientContext* ww);
+	 * macawayd through this channel, while it is set. Process wide. */
+	static void setPresentTimingChannel(MwDisplayClientContext* ww);
 
 	/* /sdl-stats-log:<file>: append the overlay's lines to a file. The console
 	 * is released at startup unless it was inherited from a Windows shell, so

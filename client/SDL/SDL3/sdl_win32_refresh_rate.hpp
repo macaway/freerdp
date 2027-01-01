@@ -21,13 +21,13 @@
 
 #include <winpr/wtypes.h>
 
-#include <freerdp/channels/wwdisplay.h>
+#include <freerdp/channels/mwdisplay.h>
 
 /* The physical refresh rate in millihertz of the monitor @hwnd is on: the
  * highest it runs at with dynamic refresh rate or VRR. 0 if unknown. */
 [[nodiscard]] uint32_t sdl_win32_refresh_rate_mhz(HWND hwnd);
 
 /* What Windows reports about the HDR state of the monitor @hwnd is on, as
- * WWDISPLAY_PDU_HDR_INFO carries it. false if the monitor has no DXGI output.
+ * MWDISPLAY_PDU_HDR_INFO carries it. false if the monitor has no DXGI output.
  * On macOS, @hwnd is the NSWindow. */
-[[nodiscard]] bool sdl_win32_hdr_info(HWND hwnd, WWDISPLAY_HDR_INFO* info);
+[[nodiscard]] bool sdl_win32_hdr_info(HWND hwnd, MWDISPLAY_HDR_INFO* info);

@@ -24,7 +24,7 @@
 /* The guest draws SDR white at 203 nits (ITU-R BT.2408), which the presenter
  * shows as bright as the Mac's own white. So the peak depends on how many
  * times brighter than that the screen can get. */
-bool sdl_win32_hdr_info(HWND window, WWDISPLAY_HDR_INFO* info)
+bool sdl_win32_hdr_info(HWND window, MWDISPLAY_HDR_INFO* info)
 {
 	constexpr float white = 203.0f;
 	auto screen = ((__bridge NSWindow*)window).screen;
@@ -32,7 +32,7 @@ bool sdl_win32_hdr_info(HWND window, WWDISPLAY_HDR_INFO* info)
 		return false;
 	const auto headroom =
 	    static_cast<float>(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
-	*info = { .flags = (headroom > 1.0f) ? WWDISPLAY_HDR_ON : 0u,
+	*info = { .flags = (headroom > 1.0f) ? MWDISPLAY_HDR_ON : 0u,
 		      .sdrWhite = static_cast<UINT32>(white),
 		      /* At low brightness the headroom gets higher than any content uses. */
 		      .maxLuminance = static_cast<UINT32>(std::min(headroom * white, 1600.0f)),

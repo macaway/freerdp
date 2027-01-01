@@ -23,7 +23,7 @@
 #include <windows.h>
 
 #include <winpr/library.h>
-#include <freerdp/channels/wwdisplay.h>
+#include <freerdp/channels/mwdisplay.h>
 #include <freerdp/log.h>
 
 #define TAG CLIENT_TAG("sdl.win32.power")
@@ -46,9 +46,9 @@ namespace
 		{
 			if (!request)
 				return;
-			hold(PowerRequestSystemRequired, systemHeld, (flags & WWDISPLAY_INHIBIT_SYSTEM) != 0);
+			hold(PowerRequestSystemRequired, systemHeld, (flags & MWDISPLAY_INHIBIT_SYSTEM) != 0);
 			hold(PowerRequestDisplayRequired, displayHeld,
-			     ((flags & WWDISPLAY_INHIBIT_DISPLAY) != 0) && !locked);
+			     ((flags & MWDISPLAY_INHIBIT_DISPLAY) != 0) && !locked);
 		}
 
 		void hold(POWER_REQUEST_TYPE type, bool& held, bool want)

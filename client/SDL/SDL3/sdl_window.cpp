@@ -563,7 +563,7 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, in
 
 	using Path = SdlD3D11Presenter::UploadPath;
 	const auto path = static_cast<int>(info.path);
-	/* Not the gdi buffer: in a weaselway session it only fills the window
+	/* Not the gdi buffer: in a macaway session it only fills the window
 	 * until the first frame comes through shared memory or VAIL. */
 	if ((info.bytes > 0) && (info.path != Path::cpu) && (path != _uploadPath))
 	{
@@ -1184,14 +1184,14 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 #endif
 }
 
-static std::atomic<WwDisplayClientContext*> s_presentTiming = nullptr;
+static std::atomic<MwDisplayClientContext*> s_presentTiming = nullptr;
 
-void SdlWindow::setPresentTimingChannel(WwDisplayClientContext* ww)
+void SdlWindow::setPresentTimingChannel(MwDisplayClientContext* ww)
 {
 	s_presentTiming = ww;
 }
 
-/* weaselwayd moves the guest's vblank so that frames are ready a few ms
+/* macawayd moves the guest's vblank so that frames are ready a few ms
  * before the monitor's. It gets the late tail, the 10th percentile, about
  * twice a second. Without vsync there is no vblank to line up with. */
 void SdlWindow::recordPresentTiming()

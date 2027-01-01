@@ -133,7 +133,7 @@ class SdlD3D11Presenter
 	void dropShared(Uint64 id);
 
 	/* The colour tag of what the next draw() shows, as weaselway sends it in
-	 * WWDISPLAY_PDU_VAIL_PRESENT: EOTF 2 is PQ, colorspace 9 BT.2020, all
+	 * MWDISPLAY_PDU_VAIL_PRESENT: EOTF 2 is PQ, colorspace 9 BT.2020, all
 	 * else sRGB. The swap chain's colour space follows it. upload() sets it
 	 * from the surface's properties. */
 	void setColorTag(Uint32 colorspace, Uint32 eotf);

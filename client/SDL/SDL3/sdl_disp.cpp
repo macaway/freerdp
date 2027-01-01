@@ -353,7 +353,7 @@ bool sdlDispContext::updateMonitors(SDL_EventType type, SDL_DisplayID displayID)
 	return addTimer();
 }
 
-void sdlDispContext::initRefreshRate(WwDisplayClientContext* ww)
+void sdlDispContext::initRefreshRate(MwDisplayClientContext* ww)
 {
 	_ww = ww;
 	SdlWindow::setPresentTimingChannel(ww);
@@ -409,7 +409,7 @@ void sdlDispContext::updateHdrInfo()
 		updateHdrInfo(ww, window.second);
 }
 
-void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
+void sdlDispContext::updateHdrInfo([[maybe_unused]] MwDisplayClientContext* ww,
                                    [[maybe_unused]] SdlWindow& window)
 {
 #if defined(_WIN32) || defined(__APPLE__)
@@ -428,7 +428,7 @@ void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
 	                                                     SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
 #endif
 	                                                     nullptr));
-	WWDISPLAY_HDR_INFO info = {};
+	MWDISPLAY_HDR_INFO info = {};
 	if (!hwnd || !sdl_win32_hdr_info(hwnd, &info))
 		return;
 	/* An HDR monitor with BT.2020's colours that is not there: a peak HDR
@@ -436,9 +436,9 @@ void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
 	 * SDR white, where the tone mapping has it. */
 	const auto mode = SdlWindow::hdrMode();
 	const bool toneMap = (mode == SdlWindow::HdrMode::toneMap) ||
-	                     ((mode == SdlWindow::HdrMode::always) && !(info.flags & WWDISPLAY_HDR_ON));
+	                     ((mode == SdlWindow::HdrMode::always) && !(info.flags & MWDISPLAY_HDR_ON));
 	if (toneMap)
-		info = { .flags = WWDISPLAY_HDR_ON,
+		info = { .flags = MWDISPLAY_HDR_ON,
 		         .sdrWhite = 203,
 		         .maxLuminance = 1000,
 		         .maxFullFrame = 203,
@@ -446,7 +446,7 @@ void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
 		         .primaries = { 35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450 } };
 	/* Only the presenter can show HDR frames. */
 	if (!window.hasPresenter() || (mode == SdlWindow::HdrMode::off))
-		info.flags &= ~WWDISPLAY_HDR_ON;
+		info.flags &= ~MWDISPLAY_HDR_ON;
 	window.setSdrWhite(static_cast<float>(info.sdrWhite));
 	if (window.setToneMap(toneMap))
 		_sdl->requestRedraw();
@@ -456,7 +456,7 @@ void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
 #endif
 }
 
-void sdlDispContext::updateRefreshRate(WwDisplayClientContext* ww, const SdlWindow& w)
+void sdlDispContext::updateRefreshRate(MwDisplayClientContext* ww, const SdlWindow& w)
 {
 	const auto window = &w;
 	UINT32 mhz = 0;

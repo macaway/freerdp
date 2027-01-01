@@ -1,6 +1,6 @@
 /**
  * FreeRDP: A Remote Desktop Protocol Implementation
- * macOS power assertions for what the weaselway session inhibits
+ * macOS power assertions for what the macaway session inhibits
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,7 +21,7 @@
 
 #include <IOKit/pwr_mgt/IOPMLib.h>
 
-#include <freerdp/channels/wwdisplay.h>
+#include <freerdp/channels/mwdisplay.h>
 #include <freerdp/log.h>
 
 #define TAG CLIENT_TAG("sdl.mac.power")
@@ -52,7 +52,7 @@ void sdl_win32_power_inhibit(uint32_t flags)
 	static IOPMAssertionID display = kIOPMNullAssertionID;
 
 	std::scoped_lock lock(mutex);
-	hold(kIOPMAssertPreventUserIdleSystemSleep, system, (flags & WWDISPLAY_INHIBIT_SYSTEM) != 0);
+	hold(kIOPMAssertPreventUserIdleSystemSleep, system, (flags & MWDISPLAY_INHIBIT_SYSTEM) != 0);
 	hold(kIOPMAssertPreventUserIdleDisplaySleep, display,
-	     (flags & WWDISPLAY_INHIBIT_DISPLAY) != 0);
+	     (flags & MWDISPLAY_INHIBIT_DISPLAY) != 0);
 }

@@ -1,6 +1,6 @@
 /**
  * FreeRDP: A Remote Desktop Protocol Implementation
- * Weaselway display information channel, see freerdp/channels/wwdisplay.h
+ * Macaway display information channel, see freerdp/channels/mwdisplay.h
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,38 +23,38 @@
 
 #include <freerdp/client/channels.h>
 #include <freerdp/channels/log.h>
-#include <freerdp/client/wwdisplay.h>
+#include <freerdp/client/mwdisplay.h>
 
-#define TAG CHANNELS_TAG("wwdisplay.client")
+#define TAG CHANNELS_TAG("mwdisplay.client")
 
 typedef struct
 {
 	GENERIC_DYNVC_PLUGIN base;
-	WwDisplayClientContext* context;
+	MwDisplayClientContext* context;
 
 	/* The client sets the rate on its own thread, the channel opens and
 	 * closes on the channel thread. */
 	CRITICAL_SECTION lock;
 	IWTSVirtualChannel* channel; /* while the server has it open */
-	UINT32 refresh_mhz[WWDISPLAY_MAX_MONITORS]; /* 0 until the client knows it */
+	UINT32 refresh_mhz[MWDISPLAY_MAX_MONITORS]; /* 0 until the client knows it */
 	UINT32 vail_flags;
 	UINT32 cursor_flags;
-	BOOL hdr_known[WWDISPLAY_MAX_MONITORS];
-	WWDISPLAY_HDR_INFO hdr[WWDISPLAY_MAX_MONITORS];
-} WWDISPLAY_PLUGIN;
+	BOOL hdr_known[MWDISPLAY_MAX_MONITORS];
+	MWDISPLAY_HDR_INFO hdr[MWDISPLAY_MAX_MONITORS];
+} MWDISPLAY_PLUGIN;
 
 /* Under the lock. */
-static UINT wwdisplay_send_hdr_info(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
+static UINT mwdisplay_send_hdr_info(MWDISPLAY_PLUGIN* ww, UINT16 monitor)
 {
 	BYTE pdu[40];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
-	const WWDISPLAY_HDR_INFO* info = &ww->hdr[monitor];
+	const MWDISPLAY_HDR_INFO* info = &ww->hdr[monitor];
 
 	if (!ww->channel || !ww->hdr_known[monitor])
 		return CHANNEL_RC_OK;
 
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_HDR_INFO);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_HDR_INFO);
 	Stream_Write_UINT16(s, monitor);
 	Stream_Write_UINT32(s, info->flags);
 	Stream_Write_UINT32(s, info->sdrWhite);
@@ -72,7 +72,7 @@ static UINT wwdisplay_send_hdr_info(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
 }
 
 /* Under the lock. */
-static UINT wwdisplay_send_cursor_caps(WWDISPLAY_PLUGIN* ww)
+static UINT mwdisplay_send_cursor_caps(MWDISPLAY_PLUGIN* ww)
 {
 	BYTE pdu[8];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
@@ -81,14 +81,14 @@ static UINT wwdisplay_send_cursor_caps(WWDISPLAY_PLUGIN* ww)
 	if (!ww->channel || ww->cursor_flags == 0)
 		return CHANNEL_RC_OK;
 
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_CURSOR_CAPS);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_CURSOR_CAPS);
 	Stream_Write_UINT16(s, 0);
 	Stream_Write_UINT32(s, ww->cursor_flags);
 	return ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
 }
 
 /* Under the lock. */
-static UINT wwdisplay_send_vail_caps(WWDISPLAY_PLUGIN* ww)
+static UINT mwdisplay_send_vail_caps(MWDISPLAY_PLUGIN* ww)
 {
 	BYTE pdu[8];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
@@ -97,14 +97,14 @@ static UINT wwdisplay_send_vail_caps(WWDISPLAY_PLUGIN* ww)
 	if (!ww->channel || ww->vail_flags == 0)
 		return CHANNEL_RC_OK;
 
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_VAIL_CAPS);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_VAIL_CAPS);
 	Stream_Write_UINT16(s, 0);
 	Stream_Write_UINT32(s, ww->vail_flags);
 	return ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
 }
 
 /* Under the lock. */
-static UINT wwdisplay_send_refresh_rate(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
+static UINT mwdisplay_send_refresh_rate(MWDISPLAY_PLUGIN* ww, UINT16 monitor)
 {
 	BYTE pdu[8];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
@@ -113,7 +113,7 @@ static UINT wwdisplay_send_refresh_rate(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
 	if (!ww->channel || ww->refresh_mhz[monitor] == 0)
 		return CHANNEL_RC_OK;
 
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_REFRESH_RATE);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_REFRESH_RATE);
 	Stream_Write_UINT16(s, monitor);
 	Stream_Write_UINT32(s, ww->refresh_mhz[monitor]);
 
@@ -122,18 +122,18 @@ static UINT wwdisplay_send_refresh_rate(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
 	return ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
 }
 
-static void wwdisplay_inhibit(WWDISPLAY_PLUGIN* ww, UINT32 flags)
+static void mwdisplay_inhibit(MWDISPLAY_PLUGIN* ww, UINT32 flags)
 {
 	WLog_Print(ww->base.log, WLOG_DEBUG, "inhibit 0x%08" PRIx32, flags);
 	if (ww->context->Inhibit)
 		ww->context->Inhibit(ww->context, flags);
 }
 
-static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallback, wStream* data)
+static UINT mwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallback, wStream* data)
 {
 	GENERIC_CHANNEL_CALLBACK* callback = (GENERIC_CHANNEL_CALLBACK*)pChannelCallback;
 	WINPR_ASSERT(callback);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)callback->plugin;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)callback->plugin;
 	WINPR_ASSERT(ww);
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 4))
@@ -141,7 +141,7 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 	const UINT16 type = Stream_Get_UINT16(data);
 	const UINT16 monitor = Stream_Get_UINT16(data);
 
-	if (type == WWDISPLAY_PDU_VAIL_TARGET)
+	if (type == MWDISPLAY_PDU_VAIL_TARGET)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 24))
 			return ERROR_INVALID_DATA;
@@ -160,7 +160,7 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 			                        luidLow, luidHigh);
 		return CHANNEL_RC_OK;
 	}
-	if (type == WWDISPLAY_PDU_VAIL_PRESENT)
+	if (type == MWDISPLAY_PDU_VAIL_PRESENT)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 32))
 			return ERROR_INVALID_DATA;
@@ -183,7 +183,7 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 		return CHANNEL_RC_OK;
 	}
 
-	if (type == WWDISPLAY_PDU_HOST_PRESENT)
+	if (type == MWDISPLAY_PDU_HOST_PRESENT)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 44))
 			return ERROR_INVALID_DATA;
@@ -203,7 +203,7 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 		return CHANNEL_RC_OK;
 	}
 
-	if (type == WWDISPLAY_PDU_CURSOR_POSITION)
+	if (type == MWDISPLAY_PDU_CURSOR_POSITION)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 12))
 			return ERROR_INVALID_DATA;
@@ -214,7 +214,7 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 			ww->context->CursorPosition(ww->context, monitor, x, y, flags);
 		return CHANNEL_RC_OK;
 	}
-	if (type == WWDISPLAY_PDU_CURSOR_CAPS)
+	if (type == MWDISPLAY_PDU_CURSOR_CAPS)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 4))
 			return ERROR_INVALID_DATA;
@@ -226,48 +226,48 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 	}
 
 	/* Other types are for a newer client. */
-	if (type != WWDISPLAY_PDU_INHIBIT)
+	if (type != MWDISPLAY_PDU_INHIBIT)
 		return CHANNEL_RC_OK;
 	if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 4))
 		return ERROR_INVALID_DATA;
-	wwdisplay_inhibit(ww, Stream_Get_UINT32(data));
+	mwdisplay_inhibit(ww, Stream_Get_UINT32(data));
 	return CHANNEL_RC_OK;
 }
 
-static UINT wwdisplay_on_open(IWTSVirtualChannelCallback* pChannelCallback)
+static UINT mwdisplay_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 {
 	GENERIC_CHANNEL_CALLBACK* callback = (GENERIC_CHANNEL_CALLBACK*)pChannelCallback;
 	WINPR_ASSERT(callback);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)callback->plugin;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)callback->plugin;
 	WINPR_ASSERT(ww);
 
 	EnterCriticalSection(&ww->lock);
 	ww->channel = callback->channel;
 	UINT rc = CHANNEL_RC_OK;
-	for (UINT16 i = 0; (i < WWDISPLAY_MAX_MONITORS) && (rc == CHANNEL_RC_OK); i++)
-		rc = wwdisplay_send_refresh_rate(ww, i);
-	for (UINT16 i = 0; (i < WWDISPLAY_MAX_MONITORS) && (rc == CHANNEL_RC_OK); i++)
-		rc = wwdisplay_send_hdr_info(ww, i);
+	for (UINT16 i = 0; (i < MWDISPLAY_MAX_MONITORS) && (rc == CHANNEL_RC_OK); i++)
+		rc = mwdisplay_send_refresh_rate(ww, i);
+	for (UINT16 i = 0; (i < MWDISPLAY_MAX_MONITORS) && (rc == CHANNEL_RC_OK); i++)
+		rc = mwdisplay_send_hdr_info(ww, i);
 	if (rc == CHANNEL_RC_OK)
-		rc = wwdisplay_send_vail_caps(ww);
+		rc = mwdisplay_send_vail_caps(ww);
 	if (rc == CHANNEL_RC_OK)
-		rc = wwdisplay_send_cursor_caps(ww);
+		rc = mwdisplay_send_cursor_caps(ww);
 	LeaveCriticalSection(&ww->lock);
 	return rc;
 }
 
-static UINT wwdisplay_on_close(IWTSVirtualChannelCallback* pChannelCallback)
+static UINT mwdisplay_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 {
 	GENERIC_CHANNEL_CALLBACK* callback = (GENERIC_CHANNEL_CALLBACK*)pChannelCallback;
 	WINPR_ASSERT(callback);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)callback->plugin;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)callback->plugin;
 	WINPR_ASSERT(ww);
 
 	EnterCriticalSection(&ww->lock);
 	if (ww->channel == callback->channel)
 		ww->channel = nullptr;
 	LeaveCriticalSection(&ww->lock);
-	wwdisplay_inhibit(ww, 0);
+	mwdisplay_inhibit(ww, 0);
 	/* Nobody tells the client where the cursor is any more. */
 	if (ww->context->CursorCaps)
 		ww->context->CursorCaps(ww->context, 0);
@@ -278,14 +278,14 @@ static UINT wwdisplay_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 	return CHANNEL_RC_OK;
 }
 
-static UINT wwdisplay_set_refresh_rate(WwDisplayClientContext* context, UINT16 monitor,
+static UINT mwdisplay_set_refresh_rate(MwDisplayClientContext* context, UINT16 monitor,
                                        UINT32 refresh_mhz)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
-	if (monitor >= WWDISPLAY_MAX_MONITORS)
+	if (monitor >= MWDISPLAY_MAX_MONITORS)
 		return ERROR_INVALID_PARAMETER;
 
 	UINT rc = CHANNEL_RC_OK;
@@ -293,21 +293,21 @@ static UINT wwdisplay_set_refresh_rate(WwDisplayClientContext* context, UINT16 m
 	if (refresh_mhz != ww->refresh_mhz[monitor])
 	{
 		ww->refresh_mhz[monitor] = refresh_mhz;
-		rc = wwdisplay_send_refresh_rate(ww, monitor);
+		rc = mwdisplay_send_refresh_rate(ww, monitor);
 	}
 	LeaveCriticalSection(&ww->lock);
 	return rc;
 }
 
-static UINT wwdisplay_set_hdr_info(WwDisplayClientContext* context, UINT16 monitor,
-                                   const WWDISPLAY_HDR_INFO* info)
+static UINT mwdisplay_set_hdr_info(MwDisplayClientContext* context, UINT16 monitor,
+                                   const MWDISPLAY_HDR_INFO* info)
 {
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(info);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
-	if (monitor >= WWDISPLAY_MAX_MONITORS)
+	if (monitor >= MWDISPLAY_MAX_MONITORS)
 		return ERROR_INVALID_PARAMETER;
 
 	UINT rc = CHANNEL_RC_OK;
@@ -316,23 +316,23 @@ static UINT wwdisplay_set_hdr_info(WwDisplayClientContext* context, UINT16 monit
 	{
 		ww->hdr[monitor] = *info;
 		ww->hdr_known[monitor] = TRUE;
-		rc = wwdisplay_send_hdr_info(ww, monitor);
+		rc = mwdisplay_send_hdr_info(ww, monitor);
 	}
 	LeaveCriticalSection(&ww->lock);
 	return rc;
 }
 
-static UINT wwdisplay_send_present_timing(WwDisplayClientContext* context, UINT16 monitor,
+static UINT mwdisplay_send_present_timing(MwDisplayClientContext* context, UINT16 monitor,
                                           UINT32 frames, INT32 slack_us)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
 	BYTE pdu[12];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_PRESENT_TIMING);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_PRESENT_TIMING);
 	Stream_Write_UINT16(s, monitor);
 	Stream_Write_UINT32(s, frames);
 	Stream_Write_INT32(s, slack_us);
@@ -345,17 +345,17 @@ static UINT wwdisplay_send_present_timing(WwDisplayClientContext* context, UINT1
 	return rc;
 }
 
-static UINT wwdisplay_send_vblank_period(WwDisplayClientContext* context, UINT16 monitor,
+static UINT mwdisplay_send_vblank_period(MwDisplayClientContext* context, UINT16 monitor,
                                          UINT32 period_ns)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
 	BYTE pdu[8];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_VBLANK_PERIOD);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_VBLANK_PERIOD);
 	Stream_Write_UINT16(s, monitor);
 	Stream_Write_UINT32(s, period_ns);
 
@@ -367,10 +367,10 @@ static UINT wwdisplay_send_vblank_period(WwDisplayClientContext* context, UINT16
 	return rc;
 }
 
-static UINT wwdisplay_set_vail(WwDisplayClientContext* context, UINT32 flags)
+static UINT mwdisplay_set_vail(MwDisplayClientContext* context, UINT32 flags)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
 	UINT rc = CHANNEL_RC_OK;
@@ -378,16 +378,16 @@ static UINT wwdisplay_set_vail(WwDisplayClientContext* context, UINT32 flags)
 	if (flags != ww->vail_flags)
 	{
 		ww->vail_flags = flags;
-		rc = wwdisplay_send_vail_caps(ww);
+		rc = mwdisplay_send_vail_caps(ww);
 	}
 	LeaveCriticalSection(&ww->lock);
 	return rc;
 }
 
-static UINT wwdisplay_set_cursor_caps(WwDisplayClientContext* context, UINT32 flags)
+static UINT mwdisplay_set_cursor_caps(MwDisplayClientContext* context, UINT32 flags)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
 	UINT rc = CHANNEL_RC_OK;
@@ -395,23 +395,23 @@ static UINT wwdisplay_set_cursor_caps(WwDisplayClientContext* context, UINT32 fl
 	if (flags != ww->cursor_flags)
 	{
 		ww->cursor_flags = flags;
-		rc = wwdisplay_send_cursor_caps(ww);
+		rc = mwdisplay_send_cursor_caps(ww);
 	}
 	LeaveCriticalSection(&ww->lock);
 	return rc;
 }
 
-static UINT wwdisplay_send_vail_ack(WwDisplayClientContext* context, UINT16 monitor,
+static UINT mwdisplay_send_vail_ack(MwDisplayClientContext* context, UINT16 monitor,
                                     UINT64 presentId, UINT32 status)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
 	BYTE pdu[16];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_VAIL_ACK);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_VAIL_ACK);
 	Stream_Write_UINT16(s, monitor);
 	Stream_Write_UINT64(s, presentId);
 	Stream_Write_UINT32(s, status);
@@ -424,17 +424,17 @@ static UINT wwdisplay_send_vail_ack(WwDisplayClientContext* context, UINT16 moni
 	return rc;
 }
 
-static UINT wwdisplay_send_vail_buffer(WwDisplayClientContext* context, UINT16 monitor,
+static UINT mwdisplay_send_vail_buffer(MwDisplayClientContext* context, UINT16 monitor,
                                        UINT32 generation, UINT32 index, UINT64 token)
 {
 	WINPR_ASSERT(context);
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)context->handle;
 	WINPR_ASSERT(ww);
 
 	BYTE pdu[20];
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
-	Stream_Write_UINT16(s, WWDISPLAY_PDU_VAIL_BUFFER);
+	Stream_Write_UINT16(s, MWDISPLAY_PDU_VAIL_BUFFER);
 	Stream_Write_UINT16(s, monitor);
 	Stream_Write_UINT32(s, generation);
 	Stream_Write_UINT32(s, index);
@@ -448,15 +448,15 @@ static UINT wwdisplay_send_vail_buffer(WwDisplayClientContext* context, UINT16 m
 	return rc;
 }
 
-static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
+static UINT mwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
                                         WINPR_ATTR_UNUSED rdpContext* rcontext,
                                         WINPR_ATTR_UNUSED rdpSettings* settings)
 {
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)base;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)base;
 	WINPR_ASSERT(ww);
 
-	WwDisplayClientContext* context =
-	    (WwDisplayClientContext*)calloc(1, sizeof(WwDisplayClientContext));
+	MwDisplayClientContext* context =
+	    (MwDisplayClientContext*)calloc(1, sizeof(MwDisplayClientContext));
 	if (!context)
 		return CHANNEL_RC_NO_MEMORY;
 
@@ -467,21 +467,21 @@ static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
 	}
 
 	context->handle = ww;
-	context->SetRefreshRate = wwdisplay_set_refresh_rate;
-	context->SetHdrInfo = wwdisplay_set_hdr_info;
-	context->SendPresentTiming = wwdisplay_send_present_timing;
-	context->SendVBlankPeriod = wwdisplay_send_vblank_period;
-	context->SetVail = wwdisplay_set_vail;
-	context->SetCursorCaps = wwdisplay_set_cursor_caps;
-	context->SendVailAck = wwdisplay_send_vail_ack;
-	context->SendVailBuffer = wwdisplay_send_vail_buffer;
+	context->SetRefreshRate = mwdisplay_set_refresh_rate;
+	context->SetHdrInfo = mwdisplay_set_hdr_info;
+	context->SendPresentTiming = mwdisplay_send_present_timing;
+	context->SendVBlankPeriod = mwdisplay_send_vblank_period;
+	context->SetVail = mwdisplay_set_vail;
+	context->SetCursorCaps = mwdisplay_set_cursor_caps;
+	context->SendVailAck = mwdisplay_send_vail_ack;
+	context->SendVailBuffer = mwdisplay_send_vail_buffer;
 	ww->base.iface.pInterface = ww->context = context;
 	return CHANNEL_RC_OK;
 }
 
-static void wwdisplay_plugin_terminated(GENERIC_DYNVC_PLUGIN* base)
+static void mwdisplay_plugin_terminated(GENERIC_DYNVC_PLUGIN* base)
 {
-	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)base;
+	MWDISPLAY_PLUGIN* ww = (MWDISPLAY_PLUGIN*)base;
 	WINPR_ASSERT(ww);
 
 	if (!ww->context)
@@ -490,14 +490,14 @@ static void wwdisplay_plugin_terminated(GENERIC_DYNVC_PLUGIN* base)
 	free(ww->context);
 }
 
-static const IWTSVirtualChannelCallback wwdisplay_callbacks = { wwdisplay_on_data_received,
-	                                                            wwdisplay_on_open,
-	                                                            wwdisplay_on_close, nullptr };
+static const IWTSVirtualChannelCallback mwdisplay_callbacks = { mwdisplay_on_data_received,
+	                                                            mwdisplay_on_open,
+	                                                            mwdisplay_on_close, nullptr };
 
-FREERDP_ENTRY_POINT(UINT VCAPITYPE wwdisplay_DVCPluginEntry(IDRDYNVC_ENTRY_POINTS* pEntryPoints))
+FREERDP_ENTRY_POINT(UINT VCAPITYPE mwdisplay_DVCPluginEntry(IDRDYNVC_ENTRY_POINTS* pEntryPoints))
 {
-	return freerdp_generic_DVCPluginEntry(pEntryPoints, TAG, WWDISPLAY_DVC_CHANNEL_NAME,
-	                                      sizeof(WWDISPLAY_PLUGIN),
-	                                      sizeof(GENERIC_CHANNEL_CALLBACK), &wwdisplay_callbacks,
-	                                      wwdisplay_plugin_initialize, wwdisplay_plugin_terminated);
+	return freerdp_generic_DVCPluginEntry(pEntryPoints, TAG, MWDISPLAY_DVC_CHANNEL_NAME,
+	                                      sizeof(MWDISPLAY_PLUGIN),
+	                                      sizeof(GENERIC_CHANNEL_CALLBACK), &mwdisplay_callbacks,
+	                                      mwdisplay_plugin_initialize, mwdisplay_plugin_terminated);
 }

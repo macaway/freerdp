@@ -53,14 +53,14 @@ script again, or `cmake --build build/freerdp-<arch>`.
 
 ## Notes
 
-- The `wwdisplay` channel (`channels/wwdisplay`, DVC `Weaselway::Display`)
+- The `mwdisplay` channel (`channels/mwdisplay`, DVC `Macaway::Display`)
   is weaselway's own: the client sends the physical refresh rate of the
   monitor its window is on, the highest with dynamic refresh rate or VRR,
   and weaselwayd gives the virtual display that rate. weaselwayd sends the
   session's sleep and idle inhibitors back, and the client holds them as
   Windows power requests (`client/SDL/SDL3/sdl_win32_power.cpp`). The
   channel also carries the VAIL messages (see below). The format is in
-  `include/freerdp/channels/wwdisplay.h`.
+  `include/freerdp/channels/mwdisplay.h`.
 
 - Windows stops the cursor at the edge of the screen, so the absolute mouse
   positions never push against the barriers a compositor puts there, such
@@ -89,7 +89,7 @@ script again, or `cmake --build build/freerdp-<arch>`.
 
 - With `/sdl-draw-cursor` the SDL3 client draws the guest's cursor itself, on
   the Direct3D 11 presenter's swap chain, instead of handing the image to
-  Windows. It asks weaselwayd with Weaselway::Display's `CURSOR_CAPS` and
+  Windows. It asks weaselwayd with Macaway::Display's `CURSOR_CAPS` and
   starts once the server sends the flags back. From then on the server sends
   `CURSOR_POSITION` on every move of the cursor plane, and the client hides
   the Windows cursor over its windows and draws the image there, scaled like
@@ -142,8 +142,8 @@ newer). The client finds the VM's GUID on the command line of the user's
 `wslhost.exe` (`--vm-id`), which any process of the same user may read
 (`client/SDL/SDL3/sdl_win32_vail.cpp`).
 
-The textures go over the `wwdisplay` channel (see
-`include/freerdp/channels/wwdisplay.h` for the PDUs):
+The textures go over the `mwdisplay` channel (see
+`include/freerdp/channels/mwdisplay.h` for the PDUs):
 
 1. The client sends `VAIL_CAPS` when it finds a WSL VM.
 2. For each monitor, and again when its size or GPU changes, weaselwayd
@@ -179,7 +179,7 @@ WSL VM, or without the Direct3D 11 presenter's zero-copy path
 through gfxredir as before.
 
 With wulkan (`weaselway.wulkan.enable`) the compositor's buffers are textures
-of another Windows process. `VAIL_CAPS` has the flag `WWDISPLAY_VAIL_HOST`,
+of another Windows process. `VAIL_CAPS` has the flag `MWDISPLAY_VAIL_HOST`,
 and weaselwayd sends `HOST_PRESENT` instead of `VAIL_PRESENT`, with the
 number of the texture, its size, the changed rectangle and the colour tag.
 The client opens the texture as `Local\wulkan-<number>` and acks as above.
@@ -189,7 +189,7 @@ There are no targets or tokens then.
 
 The client tells weaselwayd whether Windows has HDR on for the monitor each
 window is on, so the guest's desktop can offer HDR exactly then (weaselway
-ADR 0042). It sends `HDR_INFO` on `Weaselway::Display` when the channel opens
+ADR 0042). It sends `HDR_INFO` on `Macaway::Display` when the channel opens
 and whenever a value changes: the HDR flag, the SDR white level, the peak,
 full-frame and minimum luminance, and the primaries. It reads them from
 `IDXGIOutput6::GetDesc1` on a DXGI factory made for each query (an older
